@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>U.S. Stock Market Analysis – 2026-12-07</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+    color: #fff; min-height: 100vh; padding: 30px 20px; line-height: 1.5;
+}
+.container { max-width: 1200px; margin: 0 auto; }
+header { text-align: center; margin-bottom: 30px; animation: fadeIn 0.8s ease; }
+header h1 { font-size: 2.4em; text-shadow: 0 2px 10px rgba(0,0,0,0.3); }
+header .date { font-size: 1.15em; opacity: 0.9; margin-top: 8px; }
+header .tagline { margin-top: 10px; display: inline-block; padding: 6px 16px; border-radius: 20px; background: rgba(255,107,107,0.25); border: 1px solid rgba(255,107,107,0.5); font-weight: 600; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+.card {
+    background: rgba(255,255,255,0.15); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.2); border-radius: 20px; padding: 30px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.3); transition: transform 0.3s ease, box-shadow 0.3s ease;
+    animation: fadeIn 0.8s ease;
+}
+.card:hover { transform: translateY(-4px); box-shadow: 0 14px 36px rgba(0,0,0,0.4); }
+.full { grid-column: 1 / -1; }
+h2 { font-size: 1.35em; margin-bottom: 18px; }
+.etf-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.etf { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; text-align: center; }
+.etf .sym { font-weight: 700; font-size: 1.2em; }
+.etf .name { font-size: 0.75em; opacity: 0.8; }
+.etf .price { font-size: 1.1em; margin-top: 6px; }
+.etf .chg { font-size: 1.3em; font-weight: 700; }
+.up { color: #00ff88; text-shadow: 0 0 8px rgba(0,255,136,0.4); }
+.down { color: #ff6b6b; text-shadow: 0 0 8px rgba(255,107,107,0.4); }
+table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
+th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.15); }
+th { opacity: 0.8; font-weight: 600; font-size: 0.85em; text-transform: uppercase; }
+td.num, th.num { text-align: right; }
+tr:hover td { background: rgba(255,255,255,0.06); }
+.note { font-size: 0.85em; opacity: 0.85; margin-top: 12px; }
+.source { font-size: 0.78em; opacity: 0.75; margin-top: 12px; font-style: italic; }
+.stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
+.stat { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; text-align: center; }
+.stat .v { font-size: 1.7em; font-weight: 700; }
+.stat .l { font-size: 0.8em; opacity: 0.85; }
+.afterhours-section {
+    background: linear-gradient(135deg, #ff6b6b 0%, #ffa500 100%);
+    border-left: 5px solid #ffff00;
+}
+.earnings-card { background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.3); position: relative; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+.afterhours-badge { position: absolute; top: -10px; right: -10px; background: #ff4444; color: #fff; padding: 5px 10px; border-radius: 15px; font-size: 0.8em; font-weight: bold; }
+.earnings-surprise { display: flex; justify-content: space-between; margin: 10px 0; }
+.surprise-positive { color: #00ff88; }
+.surprise-negative { color: #ffdddd; }
+.cal-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 10px; }
+.cal-day { background: rgba(0,0,0,0.18); border-radius: 12px; padding: 14px; }
+.cal-day h3 { font-size: 1em; margin-bottom: 8px; }
+.cal-day li { list-style: none; font-size: 0.88em; padding: 3px 0; border-bottom: 1px dashed rgba(255,255,255,0.2); }
+.tag { display: inline-block; font-size: 0.72em; padding: 1px 7px; border-radius: 8px; margin-left: 4px; background: rgba(0,0,0,0.3); }
+.rot-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.rot-box { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; }
+.rot-box h3 { font-size: 0.95em; margin-bottom: 8px; opacity: 0.9; }
+.rot-box .big { font-size: 1.5em; font-weight: 700; }
+ul.points { padding-left: 20px; }
+ul.points li { margin-bottom: 10px; }
+footer { text-align: center; margin-top: 30px; font-size: 0.85em; opacity: 0.9; }
+footer p { margin: 6px 0; }
+footer a { color: #9fd3ff; }
+.skills-line { margin-top: 12px; font-weight: 600; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (max-width: 800px) {
+    .grid { grid-template-columns: 1fr; }
+    .etf-grid { grid-template-columns: repeat(2, 1fr); }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .cal-grid, .rot-grid { grid-template-columns: 1fr; }
+    header h1 { font-size: 1.7em; }
+    .card { padding: 20px; }
+}
+</style>
+</head>
+<body>
+<div class="container">
+
+<header>
+    <h1>🇺🇸 U.S. Stock Market Analysis</h1>
+    <div class="date">📅 2026-12-07 (Mon) – Final After-Market Data</div>
+    <div class="tagline">📉 Chip Slide Drags Tech; Small Caps Lag</div>
+</header>
+
+<div class="grid">
+
+    <!-- Major ETFs -->
+    <section class="card full">
+        <h2>📊 Major ETF Performance</h2>
+        <div class="etf-grid">
+            <div class="etf"><div class="sym">SPY</div><div class="name">S&amp;P 500</div><div class="price">$721.14</div><div class="chg down">-0.95%</div></div>
+            <div class="etf"><div class="sym">QQQ</div><div class="name">Nasdaq 100</div><div class="price">$644.16</div><div class="chg down">-1.57%</div></div>
+            <div class="etf"><div class="sym">DIA</div><div class="name">Dow Jones</div><div class="price">$504.42</div><div class="chg down">-0.62%</div></div>
+            <div class="etf"><div class="sym">IWM</div><div class="name">Russell 2000</div><div class="price">$271.44</div><div class="chg down">-1.58%</div></div>
+            <div class="etf"><div class="sym">TLT</div><div class="name">20+Y Treasuries</div><div class="price">$80.63</div><div class="chg up">+0.15%</div></div>
+            <div class="etf"><div class="sym">GLD</div><div class="name">Gold</div><div class="price">$346.38</div><div class="chg down">-0.15%</div></div>
+        </div>
+        <p class="note">Regular-session close vs. prior close (12/4). Source: Alpaca daily bars.</p>
+    </section>
+
+    <!-- Volume surge -->
+    <section class="card">
+        <h2>🔥 Top Volume-Surge Tickers</h2>
+        <table>
+            <thead><tr><th>Symbol</th><th>Name</th><th class="num">Close</th><th class="num">Change</th><th class="num">Volume</th></tr></thead>
+            <tbody>
+                <tr><td><b>CRTO</b></td><td>Criteo</td><td class="num">$22.36</td><td class="num up">+12.42%</td><td class="num">1.98M</td></tr>
+                <tr><td><b>MMSI</b></td><td>Merit Medical</td><td class="num">$91.09</td><td class="num up">+10.04%</td><td class="num">1.87M</td></tr>
+                <tr><td><b>PD</b></td><td>PagerDuty</td><td class="num">$16.88</td><td class="num up">+8.62%</td><td class="num">2.53M</td></tr>
+                <tr><td><b>RBLX</b></td><td>Roblox</td><td class="num">$64.50</td><td class="num up">+7.97%</td><td class="num">21.87M</td></tr>
+                <tr><td><b>SM</b></td><td>SM Energy</td><td class="num">$31.74</td><td class="num up">+7.23%</td><td class="num">7.62M</td></tr>
+            </tbody>
+        </table>
+        <p class="note">Catalysts from Finviz news: MMSI agreed to acquire Boston Scientific's peripheral embolization coil portfolio; RBLX upgraded to Buy at BofA (AI game-development tools). Also on the list: ZLAB +5.63%, VSXY +5.45%, DXCM +5.12%, SHOP +3.78% (Meta Muse expansion headline).</p>
+    </section>
+
+    <!-- Market stats -->
+    <section class="card">
+        <h2>📈 Market Statistics</h2>
+        <div class="stats" style="grid-template-columns: repeat(2, 1fr);">
+            <div class="stat"><div class="v">17</div><div class="l">Volume-surge tickers</div></div>
+            <div class="stat"><div class="v">515</div><div class="l">Uptrend tickers</div></div>
+            <div class="stat"><div class="v">2.2x</div><div class="l">Avg. relative volume</div></div>
+            <div class="stat"><div class="v up">+5.5%</div><div class="l">Avg. price move (surge list)</div></div>
+            <div class="stat full" style="grid-column: 1 / -1;"><div class="v">2</div><div class="l">Earnings releases on Finviz screens: MOMO (BMO) · TOL (AMC, 4:30 PM ET, pending)</div></div>
+        </div>
+        <p class="note">Finviz: 72 companies scheduled to report this week. Uptrend leaders by count: Healthcare 140, Technology 101, Industrials 72.</p>
+    </section>
+
+    <!-- After-hours -->
+    <section class="card full afterhours-section">
+        <h2>⏰ Post-Close Earnings &amp; After-Hours</h2>
+        <div class="earnings-card">
+            <div class="afterhours-badge">After-Hours</div>
+            <p><b>No qualifying after-hours earnings gainers (verified zero at 16:12 ET).</b> The Finviz screen (large cap+, reporting today after close, price &gt; $30, avg vol &gt; 100K, AH change ≥ +2%) returned 0 rows. Its only eligible reporter is <b>TOL</b> (Toll Brothers), whose release is scheduled for 4:30 PM ET and had not appeared yet: TOL traded $144.31 AH vs. $144.64 close (-0.23%).</p>
+        </div>
+        <div class="earnings-card">
+            <div class="afterhours-badge">Today BMO</div>
+            <p><b>MOMO</b> (Hello Group, $394M cap) was the only small-cap+ BMO reporter on Finviz: EPS surprise <span class="surprise-positive">+17.80%</span>, yet shares closed <span class="surprise-negative">-3.05%</span> at $3.81.</p>
+        </div>
+        <h2 style="margin-top:10px;">🗓️ This Week's Remaining Earnings Calendar</h2>
+        <div class="cal-grid">
+            <div class="cal-day">
+                <h3>Tue 12/8</h3>
+                <ul>
+                    <li>SNPS <span class="tag">AMC</span> $76.6B · EPS est $4.12</li>
+                    <li>AZO <span class="tag">TAS</span> $52.1B · EPS est $35.11</li>
+                    <li>SUNB <span class="tag">BMO</span> $33.0B · EPS est $1.26</li>
+                    <li>CASY <span class="tag">AMC</span> $26.6B · EPS est $5.75</li>
+                    <li>SAIL <span class="tag">BMO</span> $13.5B · EPS est $0.08</li>
+                    <li>GME <span class="tag">AMC</span> $13.0B · EPS est $0.30</li>
+                    <li>LULU <span class="tag">AMC</span> $11.2B · EPS est $1.01</li>
+                    <li>CNM <span class="tag">TAS</span> $7.2B · EPS est $0.89</li>
+                </ul>
+            </div>
+            <div class="cal-day">
+                <h3>Wed 12/9</h3>
+                <ul>
+                    <li>AVGO <span class="tag">TAS</span> $1.5T · EPS est $3.83</li>
+                    <li>ADBE <span class="tag">AMC</span> $83.6B · EPS est $6.33</li>
+                    <li>CHWY <span class="tag">TAS</span> $8.2B · EPS est $0.19</li>
+                    <li>CPB <span class="tag">TAS</span> $7.1B · EPS est $0.42</li>
+                    <li>MTN <span class="tag">TAS</span> $4.8B · EPS est -$5.54</li>
+                </ul>
+            </div>
+            <div class="cal-day">
+                <h3>Thu 12/10</h3>
+                <ul>
+                    <li>COST <span class="tag">TAS</span> $486.0B · EPS est $4.89</li>
+                    <li>CIEN <span class="tag">BMO</span> $38.3B · EPS est $2.08</li>
+                    <li>BIRK <span class="tag">TAS</span> $5.8B · EPS est $0.51</li>
+                    <li>FIZZ <span class="tag">TAS</span> $3.7B · EPS est $0.45</li>
+                    <li>PL <span class="tag">TAS</span> $3.7B · EPS est -$0.03</li>
+                    <li>UEC <span class="tag">TAS</span> $2.9B · EPS est -$0.04</li>
+                </ul>
+            </div>
+        </div>
+        <p class="source">Source: Earnings Calendar skill (FMP, 30 companies 12/8–12/10). BMO/AMC times from Finviz where listed; TAS = time not announced. Screen reference: <a href="https://finviz.com/" target="_blank" rel="noopener" style="color:#fff;">Finviz home</a>.</p>
+    </section>
+
+    <!-- Sector performance -->
+    <section class="card full">
+        <h2>🏢 Sector Performance</h2>
+        <table>
+            <thead><tr><th>Sector</th><th class="num">Change</th><th class="num">Market Cap ($B)</th><th class="num">Stocks</th></tr></thead>
+            <tbody>
+                <tr><td>Communication Services</td><td class="num up">+1.56%</td><td class="num">11,127</td><td class="num">251</td></tr>
+                <tr><td>Consumer Defensive</td><td class="num down">-0.16%</td><td class="num">4,818</td><td class="num">240</td></tr>
+                <tr><td>Healthcare</td><td class="num down">-0.30%</td><td class="num">10,001</td><td class="num">1049</td></tr>
+                <tr><td>Energy</td><td class="num down">-0.38%</td><td class="num">4,619</td><td class="num">253</td></tr>
+                <tr><td>Real Estate</td><td class="num down">-0.48%</td><td class="num">1,762</td><td class="num">244</td></tr>
+                <tr><td>Utilities</td><td class="num down">-0.53%</td><td class="num">1,802</td><td class="num">101</td></tr>
+                <tr><td>Financial</td><td class="num down">-0.59%</td><td class="num">14,427</td><td class="num">1093</td></tr>
+                <tr><td>Basic Materials</td><td class="num down">-1.45%</td><td class="num">2,660</td><td class="num">298</td></tr>
+                <tr><td>Consumer Cyclical</td><td class="num down">-1.97%</td><td class="num">8,965</td><td class="num">520</td></tr>
+                <tr><td>Industrials</td><td class="num down">-2.28%</td><td class="num">8,969</td><td class="num">717</td></tr>
+                <tr><td>Technology</td><td class="num down">-2.39%</td><td class="num">30,051</td><td class="num">799</td></tr>
+            </tbody>
+        </table>
+        <p class="note">Only Communication Services finished higher. Source: Finviz sector performance.</p>
+    </section>
+
+    <!-- Sector rotation -->
+    <section class="card full">
+        <h2>🧭 Sector Rotation (Uptrend Ratio)</h2>
+        <div class="rot-grid">
+            <div class="rot-box">
+                <h3>Risk Regime</h3>
+                <div class="big">Balanced · 52</div>
+                <p class="note">Cyclical avg 18.2% vs. defensive 18.1%; commodity 9.8%. Divergence flag on.</p>
+            </div>
+            <div class="rot-box">
+                <h3>Cycle Phase</h3>
+                <div class="big">Mid-cycle</div>
+                <p class="note">Low confidence (mid 65.0, recession 58.8, early 52.9, late 38.3).</p>
+            </div>
+            <div class="rot-box">
+                <h3>Trend Breadth</h3>
+                <div class="big">10 up / 1 down</div>
+                <p class="note">Only Financial is in a downtrend.</p>
+            </div>
+            <div class="rot-box">
+                <h3>Top 3</h3>
+                <p>Healthcare <b class="up">30.9%</b><br>Technology <b class="up">27.5%</b><br>Consumer Defensive <b class="up">21.7%</b></p>
+            </div>
+            <div class="rot-box">
+                <h3>Bottom 3 (Oversold)</h3>
+                <p>Basic Materials <b class="down">7.2%</b><br>Financial <b class="down">5.8%</b><br>Utilities <b class="down">3.9%</b></p>
+            </div>
+            <div class="rot-box">
+                <h3>Overbought</h3>
+                <p>None</p>
+            </div>
+        </div>
+        <p class="source">Source: Sector Analyst skill · uptrend data as of 2026-12-04 (the CSV lags 1–2 trading days, so it does not yet include today's selloff). Uptrend ratio = share of stocks in each sector in an uptrend.</p>
+    </section>
+
+    <!-- Key points -->
+    <section class="card full">
+        <h2>💡 Today's Key Points</h2>
+        <ul class="points">
+            <li><b>Broad market:</b> Risk-off Monday. QQQ (-1.57%) and IWM (-1.58%) lagged SPY (-0.95%) and DIA (-0.62%). Finviz/Yahoo headlines attributed the slide to falling chip stocks.</li>
+            <li><b>Hot sector:</b> Communication Services (+1.56%) was the only gainer, helped by RBLX (+7.97%) after a BofA upgrade. Technology (-2.39%) and Industrials (-2.28%) led the losses.</li>
+            <li><b>Volume surge:</b> 17 tickers qualified with an average move of +5.5% and 2.2x relative volume, a thin list on a down day. Leaders were mostly stock-specific: CRTO, MMSI (acquisition deal), PD and RBLX.</li>
+            <li><b>Earnings highlights:</b> A light reporting day. MOMO beat EPS by +17.80% before the open but fell 3.05%.</li>
+            <li><b>After-hours focus:</b> No large-cap gainer passed the +2% screen at 16:12 ET. Toll Brothers (TOL) reports at 4:30 PM ET; watch it for a housing read ahead of a heavier slate (SNPS, LULU, AVGO, ADBE, COST).</li>
+            <li><b>Bonds &amp; gold:</b> TLT edged up 0.15% as a mild haven bid; GLD slipped 0.15%.</li>
+        </ul>
+    </section>
+
+</div>
+
+<footer>
+    <p>Data sources: Finviz (market overview, screeners, sector performance, news), Alpaca SIP (ETF and stock snapshots), FMP via Earnings Calendar skill, public uptrend-ratio CSV via Sector Analyst skill.</p>
+    <p>Last refreshed: 2026-12-07 16:13 ET · Final after-market data + after-hours info. Earnings figures may be preliminary. Information only, not financial advice.</p>
+    <p class="skills-line">Built with Claude trading skills: <a href="https://tradermonty.github.io/claude-trading-skills/en/skills/sector-analyst/" target="_blank" rel="noopener">Sector Analyst</a> · <a href="https://tradermonty.github.io/claude-trading-skills/en/skills/earnings-calendar/" target="_blank" rel="noopener">Earnings Calendar</a> — try them in Claude →</p>
+</footer>
+
+</div>
+</body>
+</html>
