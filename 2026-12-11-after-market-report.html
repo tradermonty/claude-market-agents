@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>U.S. Stock Market Analysis - 2026-12-11</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+    color: #fff; min-height: 100vh; padding: 30px 20px; line-height: 1.5;
+}
+.container { max-width: 1280px; margin: 0 auto; }
+.header { text-align: center; margin-bottom: 30px; animation: fadeIn 0.8s ease; }
+.header h1 { font-size: 2.4em; text-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+.header .date { margin-top: 10px; font-size: 1.1em; opacity: 0.9; }
+.header .tagline { margin-top: 8px; font-size: 1.15em; color: #ffd166; font-weight: 600; }
+.card {
+    background: rgba(255,255,255,0.15); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.25); border-radius: 20px; padding: 30px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.3); transition: transform 0.25s ease, box-shadow 0.25s ease;
+    animation: fadeIn 0.8s ease;
+}
+.card:hover { transform: translateY(-4px); box-shadow: 0 16px 40px rgba(0,0,0,0.4); }
+.card h2 { font-size: 1.35em; margin-bottom: 18px; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-bottom: 30px; }
+.full { grid-column: 1 / -1; }
+.etf-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
+.etf { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; text-align: center; transition: background 0.2s; }
+.etf:hover { background: rgba(255,255,255,0.2); }
+.etf .sym { font-weight: 700; font-size: 1.15em; }
+.etf .name { font-size: 0.75em; opacity: 0.75; }
+.etf .price { font-size: 1.25em; margin: 6px 0 2px; }
+.up { color: #00ff88; text-shadow: 0 0 8px rgba(0,255,136,0.4); font-weight: 700; }
+.down { color: #ff6b6b; text-shadow: 0 0 8px rgba(255,107,107,0.4); font-weight: 700; }
+.flat { color: #e0e0e0; font-weight: 700; }
+table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
+th, td { padding: 9px 8px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.15); }
+th { font-size: 0.8em; text-transform: uppercase; opacity: 0.8; }
+tr:hover td { background: rgba(255,255,255,0.07); }
+.stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px; }
+.stat { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; text-align: center; }
+.stat .v { font-size: 1.8em; font-weight: 700; color: #ffd166; }
+.stat .l { font-size: 0.85em; opacity: 0.85; }
+.note { font-size: 0.8em; opacity: 0.75; margin-top: 12px; }
+.calendar-section { background: linear-gradient(135deg, rgba(102,126,234,0.35) 0%, rgba(118,75,162,0.35) 100%); border-left: 5px solid #ffd166; }
+.friday-note { background: rgba(255,209,102,0.15); border: 1px solid rgba(255,209,102,0.5); border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; font-size: 0.92em; }
+.cal-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 15px; }
+.cal-day { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 14px; }
+.cal-day h3 { font-size: 1em; margin-bottom: 10px; color: #ffd166; }
+.cal-item { padding: 6px 0; border-bottom: 1px dashed rgba(255,255,255,0.15); font-size: 0.88em; }
+.cal-item:last-child { border-bottom: none; }
+.cal-item .t { font-weight: 700; }
+.badge { display: inline-block; font-size: 0.7em; padding: 1px 6px; border-radius: 8px; margin-left: 4px; vertical-align: middle; }
+.bmo { background: #3fa7ff; } .amc { background: #ff8c42; } .tas { background: rgba(255,255,255,0.3); }
+.rot-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
+.rot-box { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; }
+.rot-box h3 { font-size: 0.95em; margin-bottom: 8px; color: #ffd166; }
+.rot-box li { list-style: none; padding: 3px 0; font-size: 0.9em; }
+.points li { margin: 0 0 10px 20px; }
+.footer { text-align: center; font-size: 0.85em; opacity: 0.85; margin-top: 10px; padding: 20px; }
+.footer p { margin: 4px 0; }
+.footer a, .card a { color: #ffd166; }
+.skills-line { margin-top: 12px !important; font-weight: 600; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+    .cal-grid { grid-template-columns: 1fr 1fr; }
+    .rot-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+    .header h1 { font-size: 1.7em; }
+    .etf-grid { grid-template-columns: repeat(2, 1fr); }
+    .cal-grid { grid-template-columns: 1fr; }
+    .card { padding: 20px; }
+    table { font-size: 0.82em; }
+}
+</style>
+</head>
+<body>
+<div class="container">
+
+<div class="header">
+    <h1>🇺🇸 U.S. Stock Market Analysis</h1>
+    <div class="date">📅 2026-12-11 (Fri) – Final After-Market Data</div>
+    <div class="tagline">Oil Slides 5%+, Airlines Soar, Tech Rebounds</div>
+</div>
+
+<div class="grid">
+    <div class="card">
+        <h2>📈 Major ETF Performance</h2>
+        <div class="etf-grid">
+            <div class="etf"><div class="sym">SPY</div><div class="name">S&amp;P 500</div><div class="price">$705.36</div><div class="up">+0.26%</div></div>
+            <div class="etf"><div class="sym">QQQ</div><div class="name">Nasdaq 100</div><div class="price">$640.57</div><div class="up">+1.26%</div></div>
+            <div class="etf"><div class="sym">DIA</div><div class="name">Dow Jones</div><div class="price">$490.18</div><div class="down">-0.28%</div></div>
+            <div class="etf"><div class="sym">IWM</div><div class="name">Russell 2000</div><div class="price">$263.30</div><div class="down">-0.31%</div></div>
+            <div class="etf"><div class="sym">TLT</div><div class="name">20+Y Treasury</div><div class="price">$81.78</div><div class="up">+0.28%</div></div>
+            <div class="etf"><div class="sym">GLD</div><div class="name">Gold</div><div class="price">$340.68</div><div class="up">+0.75%</div></div>
+        </div>
+        <p class="note">Source: Finviz (prices/% vs prior close), cross-checked with Alpaca daily bars.</p>
+    </div>
+
+    <div class="card">
+        <h2>🔥 Top Volume-Surge Tickers</h2>
+        <table>
+            <tr><th>Symbol</th><th>Name</th><th>Change</th><th>Volume</th><th>RVol</th></tr>
+            <tr><td><b>BBNX</b></td><td>Beta Bionics</td><td class="up">+14.03%</td><td>2.8M</td><td>2.19x</td></tr>
+            <tr><td><b>MMYT</b></td><td>MakeMyTrip</td><td class="up">+13.18%</td><td>1.8M</td><td>1.94x</td></tr>
+            <tr><td><b>UAL</b></td><td>United Airlines</td><td class="up">+10.81%</td><td>8.9M</td><td>1.87x</td></tr>
+            <tr><td><b>SHOP</b></td><td>Shopify</td><td class="up">+10.31%</td><td>86.1M</td><td>9.75x</td></tr>
+            <tr><td><b>LTM</b></td><td>LATAM Airlines</td><td class="up">+9.69%</td><td>1.7M</td><td>2.07x</td></tr>
+        </table>
+        <p class="note">Also notable: XRN +9.20%, LSCC +8.98% (named a "top pick" for 2027 – IBD), LIFE +7.91%, CRTO +7.90%, AERO +7.79%. Airlines rallied as crude fell more than 5% (WSJ, Bloomberg, MarketWatch).</p>
+    </div>
+
+    <div class="card full calendar-section">
+        <h2>🗓️ Next Week's Major Earnings Calendar (Dec 14–18)</h2>
+        <div class="friday-note">📌 Friday Rule: the post-close after-hours earnings screen is intentionally skipped on Fridays (few reporters; the screener returns stale prior-day data). This is an intentional skip, not a zero count.</div>
+        <div class="cal-grid">
+            <div class="cal-day"><h3>Mon 12/14</h3>
+                <div class="cal-item"><span class="t">ORCL</span><span class="badge tas">TAS</span><br>Oracle · $302.2B · EPS est 1.89</div>
+                <div class="cal-item"><span class="t">ABVX</span><span class="badge tas">TAS</span><br>Abivax · $6.3B · EPS est -0.92</div>
+            </div>
+            <div class="cal-day"><h3>Tue 12/15</h3>
+                <div class="cal-item"><span class="t">HEI</span><span class="badge tas">TAS</span><br>HEICO · $50.7B · EPS est 1.65</div>
+                <div class="cal-item"><span class="t">NDSN</span><span class="badge tas">TAS</span><br>Nordson · $18.2B · EPS est 3.46</div>
+                <div class="cal-item"><span class="t">WOR</span><span class="badge tas">TAS</span><br>Worthington · $2.8B · EPS est 0.71</div>
+            </div>
+            <div class="cal-day"><h3>Wed 12/16</h3>
+                <div class="cal-item"><span class="t">JBL</span><span class="badge bmo">BMO</span><br>Jabil · $24.0B · EPS est 4.05</div>
+                <div class="cal-item"><span class="t">LEN</span><span class="badge amc">AMC</span><br>Lennar · $18.1B · EPS est 1.42</div>
+                <div class="cal-item"><span class="t">TTC</span><span class="badge tas">TAS</span><br>Toro · $9.7B · EPS est 0.98</div>
+                <div class="cal-item"><span class="t">ABM</span><span class="badge tas">TAS</span><br>ABM Industries · $3.1B · EPS est 1.25</div>
+            </div>
+            <div class="cal-day"><h3>Thu 12/17</h3>
+                <div class="cal-item"><span class="t">MU</span><span class="badge tas">TAS</span><br>Micron · $858.9B · EPS est 38.29</div>
+                <div class="cal-item"><span class="t">ACN</span><span class="badge bmo">BMO</span><br>Accenture · $141.1B · EPS est 3.94</div>
+                <div class="cal-item"><span class="t">CTAS</span><span class="badge bmo">BMO</span><br>Cintas · $88.6B · EPS est 1.37</div>
+                <div class="cal-item"><span class="t">NKE</span><span class="badge amc">AMC</span><br>Nike · $50.7B · EPS est 0.39</div>
+                <div class="cal-item"><span class="t">GIS</span><span class="badge bmo">BMO</span><br>General Mills · $16.9B · EPS est 0.94</div>
+                <div class="cal-item"><span class="t">FDS</span><span class="badge bmo">BMO</span><br>FactSet · $10.9B · EPS est 5.01</div>
+                <div class="cal-item"><span class="t">KMX</span><span class="badge tas">TAS</span><br>CarMax · $7.4B · EPS est 0.42</div>
+            </div>
+            <div class="cal-day"><h3>Fri 12/18</h3>
+                <div class="cal-item"><span class="t">CCL</span><span class="badge bmo">BMO</span><br>Carnival · $39.6B · EPS est 0.22</div>
+                <div class="cal-item"><span class="t">DRI</span><span class="badge bmo">BMO</span><br>Darden · $26.2B · EPS est 2.26</div>
+            </div>
+        </div>
+        <p class="note">Source: Earnings Calendar skill (FMP data; TAS = time not announced). BMO/AMC times from Finviz upcoming_earnings_screener where available. Dates and estimates may change; confirm with company IR.</p>
+    </div>
+
+    <div class="card">
+        <h2>📊 Market Statistics</h2>
+        <div class="stats">
+            <div class="stat"><div class="v">70</div><div class="l">Volume-surge tickers</div></div>
+            <div class="stat"><div class="v">280</div><div class="l">Up-trend tickers</div></div>
+            <div class="stat"><div class="v">3.5x</div><div class="l">Avg relative volume</div></div>
+            <div class="stat"><div class="v">+4.8%</div><div class="l">Avg price move (surge)</div></div>
+            <div class="stat"><div class="v">87</div><div class="l">Earnings releases this week</div></div>
+            <div class="stat"><div class="v">21</div><div class="l">Calendar names next week</div></div>
+        </div>
+        <p class="note">Source: Finviz get_market_overview. Up-trend leaders: Healthcare 70, Technology 67, Industrials 34.</p>
+    </div>
+
+    <div class="card">
+        <h2>🏢 Sector Performance</h2>
+        <table>
+            <tr><th>Sector</th><th>Change</th><th>Mkt Cap</th><th>Stocks</th></tr>
+            <tr><td>Technology</td><td class="up">+1.40%</td><td>$29.83T</td><td>799</td></tr>
+            <tr><td>Industrials</td><td class="up">+1.31%</td><td>$9.11T</td><td>717</td></tr>
+            <tr><td>Consumer Cyclical</td><td class="up">+1.04%</td><td>$8.87T</td><td>520</td></tr>
+            <tr><td>Communication Services</td><td class="up">+0.93%</td><td>$10.84T</td><td>251</td></tr>
+            <tr><td>Real Estate</td><td class="up">+0.49%</td><td>$1.76T</td><td>245</td></tr>
+            <tr><td>Basic Materials</td><td class="up">+0.15%</td><td>$2.61T</td><td>298</td></tr>
+            <tr><td>Healthcare</td><td class="flat">0.00%</td><td>$9.76T</td><td>1049</td></tr>
+            <tr><td>Consumer Defensive</td><td class="down">-0.66%</td><td>$4.68T</td><td>240</td></tr>
+            <tr><td>Financial</td><td class="down">-0.74%</td><td>$14.03T</td><td>1095</td></tr>
+            <tr><td>Utilities</td><td class="down">-2.09%</td><td>$1.74T</td><td>101</td></tr>
+            <tr><td>Energy</td><td class="down">-4.64%</td><td>$4.49T</td><td>253</td></tr>
+        </table>
+    </div>
+
+    <div class="card full">
+        <h2>🧭 Sector Rotation (Uptrend Ratio)</h2>
+        <div class="rot-grid">
+            <div class="rot-box"><h3>Regime &amp; Cycle</h3><ul>
+                <li>Risk regime: <b>Balanced</b> (score 62)</li>
+                <li>Cyclical avg 13.3% vs Defensive 9.3%</li>
+                <li>Cycle phase: <b>Recession</b> (low confidence)</li>
+                <li>Divergence flag: on</li>
+            </ul></div>
+            <div class="rot-box"><h3>Top 3 by Uptrend Ratio</h3><ul>
+                <li>Communication Services <span class="up">27.6%</span> ↑</li>
+                <li>Technology <span class="up">19.3%</span> ↑</li>
+                <li>Healthcare <span class="flat">17.6%</span> ↓</li>
+            </ul></div>
+            <div class="rot-box"><h3>Bottom 3 by Uptrend Ratio</h3><ul>
+                <li>Utilities <span class="down">4.1%</span> ↑</li>
+                <li>Financial <span class="down">3.1%</span> ↓</li>
+                <li>Basic Materials <span class="down">2.3%</span> ↓</li>
+            </ul></div>
+        </div>
+        <p class="note">Oversold flags (7): Consumer Defensive, Industrials, Consumer Cyclical, Real Estate, Utilities, Financial, Basic Materials. No overbought sectors. Uptrend ratio = share of stocks in each sector in an uptrend; it complements today's % change table.</p>
+        <p class="note">Source: Sector Analyst skill · uptrend data as of 2026-12-10 (CSV lags 1–2 trading days; freshness check passed).</p>
+    </div>
+
+    <div class="card full">
+        <h2>💡 Today's Key Points</h2>
+        <ul class="points">
+            <li><b>Oil-driven rotation:</b> Crude fell more than 5% on easing Middle East tensions. Energy was the worst sector (-4.64%) while airlines had their best day of the year (UAL +10.81%, LTM +9.69%, AERO +7.79%).</li>
+            <li><b>Tech leads a rebound:</b> QQQ +1.26% after Thursday's intraday reversal (QQQ opened $646.71, closed $632.60). SHOP +10.31% on 9.75x relative volume; LSCC +8.98% after being called a 2027 top pick.</li>
+            <li><b>Narrow breadth:</b> SPY +0.26% but DIA -0.28% and IWM -0.31%. Utilities (-2.09%) and Financials (-0.74%) lagged.</li>
+            <li><b>Volume surge:</b> 70 tickers, avg move +4.8% with 3.5x avg relative volume.</li>
+            <li><b>Earnings:</b> No after-hours screen on Friday. Next week's focus: MU and ORCL, plus ACN, CTAS, NKE, CCL, JBL and LEN.</li>
+            <li><b>Bonds &amp; gold:</b> TLT +0.28% and GLD +0.75%, both modestly higher.</li>
+        </ul>
+        <p class="note">Information only, not financial advice. Earnings estimates may be preliminary.</p>
+    </div>
+</div>
+
+<div class="footer">
+    <p>Data sources: Finviz (market overview, volume-surge screener, sector performance, news, upcoming earnings), Alpaca (ETF snapshots), FMP via Earnings Calendar skill, TraderMonty uptrend CSV via Sector Analyst skill.</p>
+    <p>Last refreshed: 2026-12-11 16:13 ET</p>
+    <p>Final after-market data. After-hours earnings section omitted per Friday rule.</p>
+    <p class="skills-line">Built with Claude trading skills: <a href="https://tradermonty.github.io/claude-trading-skills/en/skills/sector-analyst/" target="_blank" rel="noopener">Sector Analyst</a> · <a href="https://tradermonty.github.io/claude-trading-skills/en/skills/earnings-calendar/" target="_blank" rel="noopener">Earnings Calendar</a> — try them in Claude →</p>
+</div>
+
+</div>
+</body>
+</html>
