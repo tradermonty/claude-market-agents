@@ -154,7 +154,8 @@ if [ "$EXIT_STATUS" -eq 0 ]; then
             --subject "Market Agents - Earnings Trade Report - ${TODAY}" \
             >> "$LOG_FILE" 2>&1 || true
         if [ "$PUBLISH_STATUS" -eq 3 ]; then
-            PAGES_LOG=$(tail -12 "$LOG_FILE" 2>/dev/null || echo "(log unavailable)")
+            PUBLISH_LOG="${LOG_DIR}/publish_reports_${TODAY}.log"
+            PAGES_LOG=$(tail -15 "$PUBLISH_LOG" 2>/dev/null || echo "(log unavailable)")
             /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
                 --alert-text "Earnings Trade report for ${TODAY} was pushed to gh-pages but is NOT live on GitHub Pages yet.
 The report itself generated fine and is attached to the separate report email.
@@ -163,7 +164,8 @@ usually completes on its own once GitHub recovers.
 
 ${PAGES_LOG}
 
-Full log: ${LOG_FILE}" \
+Full log: ${LOG_FILE}
+Publish log: ${PUBLISH_LOG:-${LOG_DIR}/publish_reports_${TODAY}.log}" \
                 --subject "Market Agents - GitHub Pages ALERT - ${TODAY}" \
                 >> "$LOG_FILE" 2>&1 || true
         fi
@@ -180,7 +182,8 @@ if [ "$EXIT_STATUS" -ne 0 ]; then
 
 ${RECENT_LOG}
 
-Full log: ${LOG_FILE}" \
+Full log: ${LOG_FILE}
+Publish log: ${PUBLISH_LOG:-${LOG_DIR}/publish_reports_${TODAY}.log}" \
         --subject "Market Agents - Earnings Trade ALERT - ${TODAY}" \
         >> "$LOG_FILE" 2>&1 || true
 fi
