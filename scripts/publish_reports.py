@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import html
+import http.client
 import os
 import re
 import shutil
@@ -395,7 +396,7 @@ def url_is_live(url: str) -> bool:
     try:
         with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT) as resp:
             return resp.status == 200
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
         return False
 
 

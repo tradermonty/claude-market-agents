@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.client
+
 import pytest
 
 from scripts import publish_reports as pr
@@ -232,3 +234,19 @@ def test_index_lists_eli5_section_after_full_reports(tmp_path) -> None:
     full = index.index('id="section-after-market-reports"')
     eli5 = index.index('id="section-after-market-eli5"')
     assert full < eli5
+
+
+# ---------------------------------------------------------------------------
+# url_is_live
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "exc", [http.client.BadStatusLine("x"), http.client.RemoteDisconnected("x")]
+)
+def test_url_is_live_treats_protocol_errors_as_not_live(monkeypatch, exc):
+    def boom(*_args, **_kwargs):
+        raise exc
+
+    monkeypatch.setattr(pr.urllib.request, "urlopen", boom)
+    assert pr.url_is_live("https://example.invalid/x.html") is False

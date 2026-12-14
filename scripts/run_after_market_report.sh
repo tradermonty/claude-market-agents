@@ -50,10 +50,15 @@ if [ ! -s "$EARNINGS_JSON" ] && [ -f "$EARNINGS_SKILL_SCRIPT" ]; then
     EC_END=$(date -v+${EC_E}d +%Y-%m-%d)
     if [ -n "$FMP_KEY" ]; then
         echo "[earnings-calendar] Fetching ${EC_START}..${EC_END} at $(date)" >> "$LOG_FILE"
+        # Raw stderr holds the apikey in HTTPError URLs, so it goes to a temp
+        # file outside logs/ and only reaches the log after masking.
+        EC_ERR=$(mktemp "${TMPDIR:-/tmp}/earnings_calendar_err.XXXXXX")
         ( FMP_API_KEY="$FMP_KEY" /opt/homebrew/bin/python3.11 "$EARNINGS_SKILL_SCRIPT" "$EC_START" "$EC_END" \
-            > "${EARNINGS_JSON}.tmp" 2> "${EARNINGS_JSON}.err" ) &
+            > "${EARNINGS_JSON}.tmp" 2> "$EC_ERR" ) &
         EC_PID=$!
-        ( sleep 600 2>/dev/null; _kill_descendants "$EC_PID" TERM ) &
+        # 900s: ~0.33s per profile call (1146 profiles took 380s on 11/27)
+        # covers ~2,700 companies, enough for peak earnings weeks.
+        ( sleep "${EARNINGS_FETCH_TIMEOUT:-900}" 2>/dev/null; _kill_descendants "$EC_PID" TERM ) &
         EC_WATCHDOG=$!
         wait "$EC_PID" 2>/dev/null
         EC_EXIT=$?
@@ -61,17 +66,22 @@ if [ ! -s "$EARNINGS_JSON" ] && [ -f "$EARNINGS_SKILL_SCRIPT" ]; then
         wait "$EC_WATCHDOG" 2>/dev/null
         # requests' HTTPError text includes the URL with ?apikey=..., so mask
         # it before the stderr reaches the log (the log is tailed into alert mail).
-        sed 's/apikey=[^ &"]*/apikey=***/g' "${EARNINGS_JSON}.err" >> "$LOG_FILE" 2>/dev/null
+        sed 's/apikey=[^ &"]*/apikey=***/g' "$EC_ERR" >> "$LOG_FILE" 2>/dev/null
         # Keep only a complete, non-empty result: the script exits 0 even when
         # some profile calls failed (a truncated calendar) or nothing was found.
+        # A 200 response with an error body (e.g. FMP's rate-limit dict) is
+        # skipped without a warning, so also require every requested profile.
+        EC_WANT=$(sed -n 's/.*Fetching profiles for \([0-9]*\) companies.*/\1/p' "$EC_ERR" | head -1)
+        EC_GOT=$(sed -n 's/.*Retrieved \([0-9]*\) company profiles.*/\1/p' "$EC_ERR" | head -1)
         if [ "$EC_EXIT" -eq 0 ] && [ -s "${EARNINGS_JSON}.tmp" ] \
-                && ! grep -q "Failed to fetch profile" "${EARNINGS_JSON}.err" \
+                && ! grep -q "Failed to fetch profile" "$EC_ERR" \
+                && [ -n "$EC_WANT" ] && [ "$EC_WANT" = "$EC_GOT" ] \
                 && [ "$(tr -d ' \n\r' < "${EARNINGS_JSON}.tmp")" != "[]" ]; then
             mv "${EARNINGS_JSON}.tmp" "$EARNINGS_JSON"
         else
             rm -f "${EARNINGS_JSON}.tmp"
         fi
-        rm -f "${EARNINGS_JSON}.err"
+        rm -f "$EC_ERR"
         echo "[earnings-calendar] exit=${EC_EXIT} cached=$([ -s "$EARNINGS_JSON" ] && echo yes || echo no) at $(date)" >> "$LOG_FILE"
     else
         echo "[earnings-calendar] FMP_API_KEY not set - skipping (Finviz fallback)" >> "$LOG_FILE"
@@ -86,8 +96,8 @@ fi
 # 2026-07-30: raised 600 -> 1200. Six consecutive attempts across 7/29 and 7/30
 # hit the 600s watchdog; the comparable earnings-trade job needs ~15 min of
 # wall clock even when it succeeds. Primary runs 13:10 PT and the retry job
-# 15:10 PT, so the earnings-calendar pre-fetch (<= 10 min) plus 3 x 1200s +
-# backoff (~71 min) still finishes before the retry.
+# 15:10 PT, so the earnings-calendar pre-fetch (<= 15 min) plus 3 x 1200s +
+# backoff (~76 min) still finishes before the retry.
 TIMEOUT_SECS=1200
 MAX_ATTEMPTS=3
 BACKOFF_SECS=30
