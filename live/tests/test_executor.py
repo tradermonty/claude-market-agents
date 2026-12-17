@@ -20,7 +20,7 @@ from live.state_db import StateDB
 
 @pytest.fixture
 def config() -> LiveConfig:
-    """Default config with entry_tif='day' to preserve existing bracket tests."""
+    """Default config with entry_tif='day'."""
     return LiveConfig(entry_tif="day")
 
 
@@ -42,7 +42,6 @@ def mock_alpaca() -> MagicMock:
             "latest_ask",
             "cancel_order",
             "place_order",
-            "place_bracket_order",
             "get_order",
             "get_order_by_client_id",
             "get_positions",
@@ -322,11 +321,11 @@ class TestPhaseA:
         mock_alpaca.place_order.assert_not_called()
         assert db.is_kill_switch_on()
 
-    def test_stop_cancel_500_not_treated_as_filled(self, config, db, mock_alpaca):
+    def test_stop_cancel_500_not_treated_as_filled(self, config, db, mock_alpaca, caplog):
         """HTTP 500 should not be treated as stop filled."""
-        mock_alpaca.cancel_order.side_effect = _make_http_error(
-            500, {"message": "internal server error"}
-        )
+        response = requests.Response()
+        response.status_code = 500
+        mock_alpaca.cancel_order.side_effect = requests.HTTPError(response=response)
 
         signals = _make_signals(
             exits=[
@@ -367,6 +366,7 @@ class TestPhaseA:
             skip_time_check=True,
         )
 
+        assert "HTTP 500" in caplog.text
         # Unconfirmed cancellation must not cause a second sell.
         mock_alpaca.place_order.assert_not_called()
         assert db.is_kill_switch_on()
@@ -415,10 +415,7 @@ class TestPhaseC:
         """After sells, available slots reflect real Alpaca positions."""
         # Alpaca reports 18 positions after sells
         mock_alpaca.get_positions.return_value = [{"symbol": f"S{i}"} for i in range(18)]
-        mock_alpaca.place_bracket_order.return_value = {
-            "id": "buy-001",
-            "legs": [{"id": "stop-leg-001"}],
-        }
+        mock_alpaca.place_order.side_effect = [{"id": f"order-{i}"} for i in range(4)]
         mock_alpaca.get_order.return_value = {
             "status": "filled",
             "filled_avg_price": "100.0",
@@ -450,44 +447,8 @@ class TestPhaseC:
         assert counts["skipped"] == 1
 
 
-class TestBracketOrder:
-    def test_bracket_order_preferred(self, config, db, mock_alpaca):
-        """Bracket order is tried first."""
-        mock_alpaca.place_bracket_order.return_value = {
-            "id": "bracket-001",
-            "legs": [{"id": "stop-leg-001"}],
-        }
-        mock_alpaca.get_order.return_value = {
-            "status": "filled",
-            "filled_avg_price": "100.0",
-            "filled_qty": "10",
-            "qty": "10",
-        }
-
-        signals = _make_signals(
-            entries=[
-                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
-            ]
-        )
-
-        with patch("live.executor.POLL_INTERVAL", 0):
-            execute_signals(
-                config,
-                db,
-                mock_alpaca,
-                signals,
-                TRADE_DATE,
-                RUN_ID,
-                skip_time_check=True,
-            )
-
-        mock_alpaca.place_bracket_order.assert_called_once()
-        # place_order should NOT be called for the buy (only bracket)
-        mock_alpaca.place_order.assert_not_called()
-
-    def test_bracket_fallback_to_separate(self, config, db, mock_alpaca):
-        """When bracket fails, fallback to separate buy + stop orders."""
-        mock_alpaca.place_bracket_order.side_effect = Exception("bracket not supported")
+class TestDayEntry:
+    def test_day_entry_and_gtc_stop(self, config, db, mock_alpaca):
         mock_alpaca.place_order.side_effect = [
             # First call: buy order
             {"id": "buy-fallback-001"},
@@ -531,7 +492,6 @@ class TestBracketOrder:
 class TestKillSwitchOnStopFailure:
     def test_kill_switch_on_stop_failure(self, config, db, mock_alpaca):
         """Kill switch activates when stop placement fails after buy fill."""
-        mock_alpaca.place_bracket_order.side_effect = Exception("bracket not supported")
         mock_alpaca.place_order.side_effect = [
             # Buy order succeeds
             {"id": "buy-001"},
@@ -601,10 +561,7 @@ class TestEntryTimeGuard:
 
     def test_entry_time_guard_skip(self, config, db, mock_alpaca):
         """--skip-time-check bypasses time guard."""
-        mock_alpaca.place_bracket_order.return_value = {
-            "id": "bracket-001",
-            "legs": [{"id": "stop-leg-001"}],
-        }
+        mock_alpaca.place_order.side_effect = [{"id": f"order-{i}"} for i in range(4)]
         mock_alpaca.get_order.return_value = {
             "status": "filled",
             "filled_avg_price": "100.0",
@@ -666,7 +623,7 @@ class TestDailyOrderLimit:
 
         assert counts["skipped"] == 1
         assert counts["entries_executed"] == 0
-        mock_alpaca.place_bracket_order.assert_not_called()
+        mock_alpaca.place_order.assert_not_called()
 
 
 class TestBuyingPowerCheck:
@@ -725,7 +682,6 @@ class TestDryRun:
         assert counts["exits_executed"] == 1
         assert counts["entries_executed"] == 1
         mock_alpaca.place_order.assert_not_called()
-        mock_alpaca.place_bracket_order.assert_not_called()
         mock_alpaca.cancel_order.assert_not_called()
         mock_alpaca.get_order.assert_not_called()
 
@@ -756,8 +712,6 @@ class TestOPGSkipsBracket:
         )
 
         assert counts["entries_executed"] == 1
-        # Bracket should NOT be called
-        mock_alpaca.place_bracket_order.assert_not_called()
         # place_order should be called with tif="opg"
         mock_alpaca.place_order.assert_called_once()
         call_kwargs = mock_alpaca.place_order.call_args.kwargs
@@ -981,10 +935,7 @@ class TestPollProcessesPendingDayOrders:
 class TestSkipPoll:
     def test_skip_poll(self, config, db, mock_alpaca):
         """skip_poll=True skips Phase E."""
-        mock_alpaca.place_bracket_order.return_value = {
-            "id": "bracket-001",
-            "legs": [{"id": "stop-leg-001"}],
-        }
+        mock_alpaca.place_order.side_effect = [{"id": f"order-{i}"} for i in range(4)]
 
         signals = _make_signals(
             entries=[
@@ -1708,7 +1659,6 @@ def test_terminal_stop_then_sell_failure(config, db, mock_alpaca, alert, status)
     execute_signals(config, db, mock_alpaca, signals, TRADE_DATE, RUN_ID, skip_time_check=True)
     mock_alpaca.place_order.assert_called_once()
     assert mock_alpaca.place_order.call_args.kwargs["side"] == "sell"
-    mock_alpaca.place_bracket_order.assert_not_called()
     assert db.get_open_positions()[0]["stop_order_id"] is None
     assert db.is_kill_switch_on()
     alert.assert_called_once()
@@ -1727,7 +1677,6 @@ def test_unsafe_entry_blocked(config, db, mock_alpaca, ask, qty):
     )
     assert counts["skipped"] == 1
     mock_alpaca.place_order.assert_not_called()
-    mock_alpaca.place_bracket_order.assert_not_called()
 
 
 def test_alert_command_uses_ticker_and_quantity():
@@ -1747,4 +1696,39 @@ def test_rotation_rejects_bad_candidate_before_cancel(config, db, mock_alpaca):
     execute_signals(config, db, mock_alpaca, signals, TRADE_DATE, RUN_ID, skip_time_check=True)
     mock_alpaca.cancel_order.assert_not_called()
     mock_alpaca.place_order.assert_not_called()
-    mock_alpaca.place_bracket_order.assert_not_called()
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_legacy_attached_stop_never_duplicated(verified, db, config, mock_alpaca, alert):
+    pending_buy(db, "ABC")
+    leg = {"id": "attached", "side": "sell", "type": "stop", "qty": "10", "status": "new"}
+    mock_alpaca.get_order.return_value = {
+        **fill(),
+        "order_class": "oto",
+        "legs": [leg] if verified else [],
+    }
+    with patch("live.executor.time.sleep"):
+        execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "legacy")
+    mock_alpaca.place_order.assert_not_called()
+    if verified:
+        assert db.get_open_positions()[0]["stop_order_id"] == "attached"
+        alert.assert_not_called()
+    else:
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+
+
+def test_no_second_buy_on_uncertain_submission(config, db, mock_alpaca):
+    mock_alpaca.place_order.side_effect = TimeoutError()
+    entry = {"ticker": "ABC", "qty": 10, "report_price": 100, "stop_price": 90}
+    execute_signals(
+        config,
+        db,
+        mock_alpaca,
+        _make_signals(entries=[entry]),
+        TRADE_DATE,
+        RUN_ID,
+        skip_time_check=True,
+    )
+    mock_alpaca.place_order.assert_called_once()
+    assert mock_alpaca.place_order.call_args.kwargs["time_in_force"] == "day"

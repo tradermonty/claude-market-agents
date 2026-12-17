@@ -3,6 +3,7 @@
 
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,10 @@ MANIFEST_DEFAULTS: dict[str, Any] = {
 }
 
 MANIFEST_FIELD_MAP = {
+    "min_score": "min_score",
+    "max_score": "max_score",
+    "min_gap": "min_gap",
+    "max_gap": "max_gap",
     "position_size": "position_size",
     "stop_loss": "stop_loss_pct",
     "slippage": "slippage_pct",
@@ -89,6 +94,10 @@ class LiveConfig:
     trailing_transition_weeks: int = 2
 
     # Optional filters. Defaults match reports/backtest/run_manifest.json.
+    min_score: float | None = None
+    max_score: float | None = None
+    min_gap: float | None = None
+    max_gap: float | None = None
     entry_quality_filter: bool = False
     exclude_price_min: float | None = None
     exclude_price_max: float | None = None
@@ -114,6 +123,20 @@ class LiveConfig:
     fmp_lookback_days: int = 400
 
     def __post_init__(self) -> None:
+        for name, lo, hi in (
+            ("score", self.min_score, self.max_score),
+            ("gap", self.min_gap, self.max_gap),
+        ):
+            for value in (lo, hi):
+                if value is not None and (
+                    type(value) not in (int, float)
+                    or not math.isfinite(value)
+                    or value < 0
+                    or (name == "score" and value > 100)
+                ):
+                    raise ValueError(f"Invalid {name} bound: {value}")
+            if lo is not None and hi is not None and lo >= hi:
+                raise ValueError(f"Invalid {name} range")
         if self.daily_entry_limit is not None and self.daily_entry_limit < 0:
             raise ValueError(f"daily_entry_limit must be >= 0, got {self.daily_entry_limit}")
 

@@ -679,6 +679,17 @@ def _remaining_daily_entries(config: LiveConfig, daily_entry_count: int) -> int 
     return max(config.daily_entry_limit - daily_entry_count, 0)
 
 
+def _within_bounds(value: float | None, minimum: float | None, maximum: float | None) -> bool:
+    """Match the backtest's inclusive lower and exclusive upper bounds."""
+    if minimum is None and maximum is None:
+        return True
+    return (
+        value is not None
+        and (minimum is None or value >= minimum)
+        and (maximum is None or value < maximum)
+    )
+
+
 def _apply_configured_entry_quality_filter(
     candidates: List[TradeCandidate],
     config: LiveConfig,
@@ -805,7 +816,10 @@ def _strict_parse_json(json_path: str) -> List[TradeCandidate]:
             )
 
     total_raw = len(raw_candidates)
-    candidates = parse_candidates_json(json_path)
+    try:
+        candidates = parse_candidates_json(json_path)
+    except ScreeningUnavailableError as exc:
+        raise PriceValidationError(str(exc)) from exc
 
     if len(candidates) < total_raw:
         dropped = total_raw - len(candidates)
@@ -866,6 +880,12 @@ def generate_signals(
         candidates = _filter_candidates(candidates, config.min_grade)
         logger.info("After grade filter: %d candidates", len(candidates))
 
+        candidates = [
+            c
+            for c in candidates
+            if _within_bounds(c.score, config.min_score, config.max_score)
+            and _within_bounds(c.gap_size, config.min_gap, config.max_gap)
+        ]
         candidates, quality_skipped = _apply_configured_entry_quality_filter(candidates, config)
         if quality_skipped:
             logger.info(
@@ -1170,6 +1190,10 @@ def _generate_execution_signals(
             "daily_entry_limit": config.daily_entry_limit,
             "trailing_stop": config.primary_trailing_stop,
             "trailing_period": config.primary_trailing_period,
+            "min_score": config.min_score,
+            "max_score": config.max_score,
+            "min_gap": config.min_gap,
+            "max_gap": config.max_gap,
             "entry_quality_filter": config.entry_quality_filter,
             "exclude_price_min": config.exclude_price_min,
             "exclude_price_max": config.exclude_price_max,
@@ -1344,17 +1368,7 @@ def _generate_shadow_signals(
     # 16. Add shadow entries to DB
     if not dry_run:
         for en in shadow_entries:
-            entry_price = (
-                en.get("stop_price", 0) / (1 - config.stop_loss_pct / 100)
-                if en.get("stop_price")
-                else 0
-            )
-            # Approximate entry price from position size and qty
-            if en["qty"] > 0:
-                entry_price = config.position_size / en["qty"]
-            else:
-                logger.warning("Shadow DB write skip %s: qty=0", en["ticker"])
-                continue
+            entry_price = en["report_price"]
             shares = en["qty"]
             invested = entry_price * shares
             state_db.add_shadow_position(
@@ -1406,6 +1420,10 @@ def _generate_shadow_signals(
             "daily_entry_limit": config.daily_entry_limit,
             "trailing_stop": config.shadow_trailing_stop,
             "trailing_period": config.shadow_trailing_period,
+            "min_score": config.min_score,
+            "max_score": config.max_score,
+            "min_gap": config.min_gap,
+            "max_gap": config.max_gap,
             "entry_quality_filter": config.entry_quality_filter,
             "exclude_price_min": config.exclude_price_min,
             "exclude_price_max": config.exclude_price_max,

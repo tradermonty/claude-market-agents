@@ -3066,3 +3066,33 @@ class TestConfigureLogging:
         _configure_logging(verbose=False)
         assert not logging.getLogger("live.signal_generator").isEnabledFor(logging.DEBUG)
         assert logging.getLogger("live.signal_generator").isEnabledFor(logging.INFO)
+
+
+def test_shadow_uses_report_price_and_manifest_ranges(tmp_path, db, price_fetcher):
+    config = LiveConfig(min_score=85, max_score=95, min_gap=2, max_gap=6, daily_entry_limit=10)
+    report = _write_fake_report(
+        str(tmp_path),
+        candidates=[
+            ("DELL", 85, "A", 423.01, 2),
+            ("LOW", 84, "A", 100, 4),
+            ("HIGH", 95, "A", 100, 4),
+            ("SMALL", 90, "A", 100, 1),
+            ("BIG", 90, "A", 100, 6),
+        ],
+    )
+    signals = generate_signals(
+        config, db, None, price_fetcher, report, str(tmp_path / "signals"), "2026-02-17", "bounds"
+    )
+    for role in ("execution", "shadow"):
+        assert [en["ticker"] for en in signals[role]["entries"]] == ["DELL"]
+    (position,) = db.get_shadow_positions(config.shadow_strategy_id)
+    assert position["entry_price"] == 423.01
+    assert position["shares"] == 23
+    assert position["invested"] == pytest.approx(423.01 * 23)
+
+
+@pytest.mark.parametrize("bad_date", [20260219, None, "2026-02-30", "2026-02-18", "2026-2-19"])
+def test_reject_invalid_or_wrong_date_before_vix(tmp_path, bad_date):
+    path = _write_json_file(str(tmp_path), {"report_date": bad_date, "candidates": []})
+    with pytest.raises(PriceValidationError, match="report_date"):
+        _strict_parse_json(path)

@@ -191,39 +191,6 @@ class TestPlaceOrderStop:
         assert result == order_resp
 
 
-class TestPlaceBracketOrder:
-    def test_place_bracket_order(self):
-        client = _make_client()
-        order_resp = {"id": "order-3", "status": "accepted", "order_class": "bracket"}
-        mock_resp = _mock_response(json_data=order_resp)
-
-        with patch.object(client.session, "request", return_value=mock_resp) as mock_req:
-            result = client.place_bracket_order(
-                symbol="NVDA",
-                qty=20,
-                side="buy",
-                time_in_force="day",
-                stop_price=95.00,
-                client_order_id="my-bracket-1",
-            )
-
-        call_kwargs = mock_req.call_args
-        payload = call_kwargs[1]["json"]
-        assert payload["symbol"] == "NVDA"
-        assert payload["qty"] == "20"
-        assert payload["side"] == "buy"
-        assert payload["type"] == "market"
-        assert payload["order_class"] == "bracket"
-        assert payload["stop_loss"] == {"stop_price": "95.0"}
-        assert payload["client_order_id"] == "my-bracket-1"
-        assert result == order_resp
-
-
-# ---------------------------------------------------------------------------
-# Get order
-# ---------------------------------------------------------------------------
-
-
 class TestGetOrder:
     def test_get_order(self):
         client = _make_client()
@@ -236,6 +203,7 @@ class TestGetOrder:
         mock_req.assert_called_once_with(
             "GET",
             "https://paper-api.alpaca.markets/v2/orders/order-abc",
+            params={"nested": "true"},
             timeout=30,
         )
         assert result == order_data

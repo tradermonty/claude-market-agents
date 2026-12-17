@@ -11,10 +11,11 @@ import logging
 import math
 import os
 import re
+from datetime import date
 from typing import List
 
 from backtest.html_parser import TradeCandidate
-from backtest.report_screening import validate_screening
+from backtest.report_screening import ScreeningUnavailableError, validate_screening
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +47,18 @@ def parse_candidates_json(filepath: str) -> List[TradeCandidate]:
     if "screening" in data:
         validate_screening(data, "earnings_trading_screener")
 
-    # Extract report_date from JSON or fallback to filename
-    report_date = data.get("report_date")
-    if not report_date:
-        m = DATE_FROM_FILENAME_RE.search(os.path.basename(filepath))
-        report_date = m.group(1) if m else "unknown"
+    match = DATE_FROM_FILENAME_RE.search(os.path.basename(filepath))
+    file_date = match.group(1) if match else None
+    report_date = data.get("report_date", file_date)
+    try:
+        if (
+            not isinstance(report_date, str)
+            or date.fromisoformat(report_date).isoformat() != report_date
+            or (file_date and report_date != file_date)
+        ):
+            raise ValueError("date mismatch")
+    except ValueError as exc:
+        raise ScreeningUnavailableError(f"Invalid or mismatched report_date in {filepath}") from exc
 
     raw_candidates = data.get("candidates")
     if not isinstance(raw_candidates, list):

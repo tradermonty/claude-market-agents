@@ -533,6 +533,11 @@ def execute_signals(
                 client.cancel_order(stop_order_id)
                 logger.info("Canceled stop order %s for %s", stop_order_id, ticker)
             except requests.HTTPError as e:
+                logger.warning(
+                    "Stop cancellation for %s: HTTP %s",
+                    ticker,
+                    e.response.status_code if e.response is not None else "?",
+                )
                 try:
                     if e.response is None or e.response.status_code != 422:
                         raise
@@ -793,74 +798,23 @@ def execute_signals(
             real_available -= 1
             continue
 
-        # Place order: OPG mode skips bracket, uses tif="opg"
-        alpaca_order_id = None
-        stop_leg_id = None
-        used_bracket = False
-
-        if is_opg:
-            # OPG: plain buy with tif="opg", no bracket
-            try:
-                order = client.place_order(
-                    symbol=ticker,
-                    qty=qty,
-                    side="buy",
-                    type="market",
-                    time_in_force="opg",
-                    client_order_id=client_order_id,
-                )
-                alpaca_order_id = order["id"]
-                logger.info(
-                    "Placed OPG buy order for %s: %s",
-                    ticker,
-                    alpaca_order_id,
-                )
-            except Exception as e:
-                logger.error("Failed to place OPG buy order for %s: %s", ticker, e)
-                counts["skipped"] += 1
-                continue
-        else:
-            # Day mode: try bracket order first, fallback to separate orders
-            try:
-                order = client.place_bracket_order(
-                    symbol=ticker,
-                    qty=qty,
-                    side="buy",
-                    time_in_force="day",
-                    stop_price=stop_price,
-                    client_order_id=client_order_id,
-                )
-                alpaca_order_id = order["id"]
-                legs = order.get("legs", [])
-                if legs:
-                    stop_leg_id = legs[0]["id"]
-                used_bracket = True
-                logger.info("Placed bracket order for %s: %s", ticker, alpaca_order_id)
-            except Exception as e:
-                logger.warning(
-                    "Bracket order failed for %s: %s, falling back",
-                    ticker,
-                    e,
-                )
-                try:
-                    order = client.place_order(
-                        symbol=ticker,
-                        qty=qty,
-                        side="buy",
-                        type="market",
-                        time_in_force="day",
-                        client_order_id=client_order_id,
-                    )
-                    alpaca_order_id = order["id"]
-                    logger.info(
-                        "Placed fallback buy order for %s: %s",
-                        ticker,
-                        alpaca_order_id,
-                    )
-                except Exception as e2:
-                    logger.error("Failed to place buy order for %s: %s", ticker, e2)
-                    counts["skipped"] += 1
-                    continue
+        # A stop-only bracket is invalid. Submit one entry and protect
+        # the confirmed quantity with a separate GTC order in either phase.
+        try:
+            order = client.place_order(
+                symbol=ticker,
+                qty=qty,
+                side="buy",
+                type="market",
+                time_in_force="opg" if is_opg else "day",
+                client_order_id=client_order_id,
+            )
+            alpaca_order_id = order["id"]
+            logger.info("Placed buy order for %s: %s", ticker, alpaca_order_id)
+        except Exception as e:
+            logger.error("Failed to place buy order for %s: %s", ticker, e)
+            counts["skipped"] += 1
+            continue
 
         db_order_id = state_db.add_order(
             client_order_id=client_order_id,
@@ -882,8 +836,6 @@ def execute_signals(
                 "qty": qty,
                 "stop_price": stop_price,
                 "entry": entry,
-                "used_bracket": used_bracket,
-                "stop_leg_id": stop_leg_id,
             }
         )
 
@@ -913,50 +865,44 @@ def execute_signals(
                     if fill_price is None:
                         continue  # Defer — will be picked up next poll
                     filled_qty = _parse_fill_qty(result)
-                    actual_stop_order_id = item.get("stop_leg_id")
-
-                    # If not bracket, place separate GTC stop
-                    if not item["used_bracket"] or result.get("status") in ("canceled", "expired"):
-                        stop_client_id = f"{trade_date}_{ticker}_stop_sell"
-                        try:
-                            stop_order = client.place_order(
-                                symbol=ticker,
-                                qty=filled_qty,
-                                side="sell",
-                                type="stop",
-                                time_in_force="gtc",
-                                stop_price=item["stop_price"],
-                                client_order_id=stop_client_id,
-                            )
-                            if stop_order.get("status") in TERMINAL_STATUSES:
-                                raise ValueError("Protective order not active")
-                            actual_stop_order_id = stop_order["id"]
-                            state_db.add_order(
-                                client_order_id=stop_client_id,
-                                ticker=ticker,
-                                side="sell",
-                                intent="stop",
-                                trade_date=trade_date,
-                                qty=filled_qty,
-                                run_id=run_id,
-                                alpaca_order_id=actual_stop_order_id,
-                            )
-                            logger.info(
-                                "Placed GTC stop for %s: %s @ %.2f",
-                                ticker,
-                                actual_stop_order_id,
-                                item["stop_price"],
-                            )
-                        except Exception as e:
-                            logger.critical(
-                                "FAILED to place stop for %s: %s — ACTIVATING KILL SWITCH",
-                                ticker,
-                                e,
-                            )
-                            actual_stop_order_id = None
-                            halt_and_alert(
-                                state_db, ticker, e, filled_qty, fill_price, item.get("qty")
-                            )
+                    stop_client_id = f"{trade_date}_{ticker}_stop_sell"
+                    try:
+                        stop_order = client.place_order(
+                            symbol=ticker,
+                            qty=filled_qty,
+                            side="sell",
+                            type="stop",
+                            time_in_force="gtc",
+                            stop_price=item["stop_price"],
+                            client_order_id=stop_client_id,
+                        )
+                        if stop_order.get("status") in TERMINAL_STATUSES:
+                            raise ValueError("Protective order not active")
+                        actual_stop_order_id = stop_order["id"]
+                        state_db.add_order(
+                            client_order_id=stop_client_id,
+                            ticker=ticker,
+                            side="sell",
+                            intent="stop",
+                            trade_date=trade_date,
+                            qty=filled_qty,
+                            run_id=run_id,
+                            alpaca_order_id=actual_stop_order_id,
+                        )
+                        logger.info(
+                            "Placed GTC stop for %s: %s @ %.2f",
+                            ticker,
+                            actual_stop_order_id,
+                            item["stop_price"],
+                        )
+                    except Exception as e:
+                        logger.critical(
+                            "FAILED to place stop for %s: %s — ACTIVATING KILL SWITCH",
+                            ticker,
+                            e,
+                        )
+                        actual_stop_order_id = None
+                        halt_and_alert(state_db, ticker, e, filled_qty, fill_price, item.get("qty"))
 
                     # Record position
                     position_id = state_db.add_position(
@@ -1131,6 +1077,47 @@ def execute_poll_phase(
         if fill_price is None:
             continue  # Defer — will be picked up next poll
         filled_qty = _parse_fill_qty(result)
+
+        # Legacy attached orders may still be pending at rollout. Never
+        # submit a second sell while a broker-managed leg could exist.
+        if result.get("legs") or result.get("order_class") in ("oto", "bracket"):
+            legs = [
+                leg
+                for leg in (result.get("legs") or [])
+                if leg.get("side") == "sell" and leg.get("type") in ("stop", "stop_limit")
+            ]
+            attached = None
+            if (
+                len(legs) == 1
+                and legs[0].get("status") in ("new", "accepted")
+                and str(legs[0].get("qty")) == str(filled_qty)
+            ):
+                attached = legs[0].get("id")
+            if attached:
+                counts["stops_placed"] += 1
+            else:
+                halt_and_alert(
+                    state_db,
+                    ticker,
+                    ValueError("Unverified attached stop"),
+                    filled_qty,
+                    fill_price,
+                    item["qty"],
+                )
+                counts["unprotected"] += 1
+                unprotected_tickers.append(ticker)
+            _ensure_position_recorded(
+                state_db,
+                ticker,
+                trade_date,
+                fill_price,
+                item["qty"],
+                filled_qty,
+                planned_stop,
+                None,
+                attached,
+            )
+            continue
 
         # Check if GTC stop already exists (idempotent)
         stop_client_id = f"{trade_date}_{ticker}_stop_sell"
@@ -1319,6 +1306,7 @@ def _ensure_position_recorded(
     actual_shares: int,
     stop_price: float | None,
     stop_client_id: str | None,
+    attached_stop_id: str | None = None,
 ) -> None:
     """Record position if not already exists (idempotent)."""
     existing = state_db.get_open_position_by_ticker_date(ticker, trade_date)
@@ -1326,7 +1314,7 @@ def _ensure_position_recorded(
         return  # Already recorded
 
     # Look up stop order ID if available
-    stop_order_id = None
+    stop_order_id = attached_stop_id
     if stop_client_id:
         stop_order = state_db.get_order_by_client_id(stop_client_id)
         if stop_order:
