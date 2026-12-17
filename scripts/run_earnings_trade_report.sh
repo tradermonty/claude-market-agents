@@ -23,18 +23,18 @@ EXPECTED_HTML="${PROJECT_DIR}/reports/earnings_trade_analysis_${TODAY}.html"
 EXPECTED_JSON="${PROJECT_DIR}/reports/earnings_trade_candidates_${TODAY}.json"
 EXPECTED_XPOST="${PROJECT_DIR}/reports/earnings_trade_X_message_${TODAY}.md"
 
-# Idempotency: skip if already completed today.
-if [ "${1:-}" != "--force" ] && [ -f "$SUCCESS_MARKER" ]; then
+source "${SCRIPT_DIR}/lib_retry.sh"
+cd "$PROJECT_DIR" || exit 1
+
+PUBLISH_PENDING="${SUCCESS_MARKER}.publish-pending"
+if [ "${1:-}" = "--force" ]; then
+    rm -f "$SUCCESS_MARKER" "$PUBLISH_PENDING" || exit 1
+elif [ -f "$SUCCESS_MARKER" ] && [ ! -f "$PUBLISH_PENDING" ]; then
     exit 0
 fi
 
-# A forced regeneration supersedes the previous success, including on failure.
-rm -f "$SUCCESS_MARKER"
+generate_report() {
 
-# Source helpers (_kill_descendants, _file_mtime).
-source "${SCRIPT_DIR}/lib_retry.sh"
-
-cd "$PROJECT_DIR" || exit 1
 
 # 2026-08-06: raised 900 -> 1200, matching run_after_market_report.sh. Primary
 # runs 06:00 PT and the retry job 07:10 PT, so 3 x 1200s + backoff (~61 min)
@@ -140,7 +140,21 @@ for ATTEMPT in 1 2 3; do
     fi
 done
 
-EXIT_STATUS=$LAST_EXIT_CODE
+return "$LAST_EXIT_CODE"
+}
+
+EXIT_STATUS=0
+if [ ! -f "$SUCCESS_MARKER" ]; then
+    generate_report
+    EXIT_STATUS=$?
+    if [ "$EXIT_STATUS" -eq 0 ]; then
+        touch "$PUBLISH_PENDING" && touch "$SUCCESS_MARKER" || exit 1
+        /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
+            --report-html "$EXPECTED_HTML" \
+            --subject "Market Agents - Earnings Trade Report - ${TODAY}" \
+            >/dev/null 2>&1 || true
+    fi
+fi
 
 if [ "$EXIT_STATUS" -eq 0 ]; then
     "${SCRIPT_DIR}/run_publish_reports.sh" >/dev/null 2>&1
@@ -149,12 +163,7 @@ if [ "$EXIT_STATUS" -eq 0 ]; then
     # (typically a GitHub Pages/Actions incident). The report itself is fine, so
     # keep the success marker to avoid a costly regeneration and alert separately.
     if [ "$PUBLISH_STATUS" -eq 0 ] || [ "$PUBLISH_STATUS" -eq 3 ]; then
-        touch "$SUCCESS_MARKER"
-        # Email the HTML report on success.
-        /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
-            --report-html "$EXPECTED_HTML" \
-            --subject "Market Agents - Earnings Trade Report - ${TODAY}" \
-            >/dev/null 2>&1 || true
+        rm -f "$PUBLISH_PENDING"
         if [ "$PUBLISH_STATUS" -eq 3 ]; then
             PUBLISH_LOG="${LOG_DIR}/publish_reports_${TODAY}.log"
             /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \

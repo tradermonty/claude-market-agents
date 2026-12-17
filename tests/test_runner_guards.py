@@ -222,3 +222,20 @@ def test_earnings_pages_alert_omits_publish_log(tmp_path):
     assert "GitHub Pages ALERT" in mail
     assert "synthetic-secret" not in mail
     assert "synthetic-secret" not in (tmp_path / "logs" / f"earnings_trade_{TODAY}.log").read_text()
+
+
+def test_failed_publish_retries_without_generation_or_second_report_email(tmp_path):
+    scripts = earnings_sandbox(tmp_path)
+    (scripts / "send_report.py").write_text(
+        "import sys\nwith open('mail','a') as f: print(sys.argv,file=f)\n"
+    )
+    (scripts / "run_publish_reports.sh").write_text("#!/bin/sh\necho attempt >> pushes\nexit 1\n")
+    assert run(tmp_path, scripts, MODE="success").returncode == 1
+    args = (tmp_path / "flags").read_text()
+    assert (tmp_path / "logs" / f".earnings_trade_{TODAY}.success").exists()
+    (scripts / "run_publish_reports.sh").write_text("#!/bin/sh\necho attempt >> pushes\n")
+    for _ in range(2):
+        assert run(tmp_path, scripts, MODE="error").returncode == 0
+    assert (tmp_path / "flags").read_text() == args
+    assert (tmp_path / "pushes").read_text().count("attempt") == 2
+    assert (tmp_path / "mail").read_text().count("--report-html") == 1

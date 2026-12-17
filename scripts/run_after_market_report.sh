@@ -20,18 +20,18 @@ EXPECTED_XPOST="${PROJECT_DIR}/reports/${TODAY}-after-market-x-post.md"
 
 EXPECTED_SCREENING="${PROJECT_DIR}/reports/${TODAY}-after-market-screening.json"
 
-# Idempotency: skip if already completed today.
-if [ "${1:-}" != "--force" ] && [ -f "$SUCCESS_MARKER" ]; then
+source "${SCRIPT_DIR}/lib_retry.sh"
+cd "$PROJECT_DIR" || exit 1
+
+PUBLISH_PENDING="${SUCCESS_MARKER}.publish-pending"
+if [ "${1:-}" = "--force" ]; then
+    rm -f "$SUCCESS_MARKER" "$PUBLISH_PENDING" || exit 1
+elif [ -f "$SUCCESS_MARKER" ] && [ ! -f "$PUBLISH_PENDING" ]; then
     exit 0
 fi
 
-# A forced regeneration supersedes the previous success, including on failure.
-rm -f "$SUCCESS_MARKER"
+generate_report() {
 
-# Source helpers (_kill_descendants, _file_mtime, _log_has_false_success).
-source "${SCRIPT_DIR}/lib_retry.sh"
-
-cd "$PROJECT_DIR" || exit 1
 
 # 2026-11-27: earnings-calendar skill (claude-trading-skills) pre-fetch.
 # The skill's FMP script makes one profile call per company and needs ~6.5 min,
@@ -198,26 +198,35 @@ for ATTEMPT in 1 2 3; do
     fi
 done
 
-EXIT_STATUS=$LAST_EXIT_CODE
+return "$LAST_EXIT_CODE"
+}
 
-if [ "$EXIT_STATUS" -eq 0 ]; then
+EXIT_STATUS=0
+if [ ! -f "$SUCCESS_MARKER" ]; then
+    generate_report
+    EXIT_STATUS=$?
+    if [ "$EXIT_STATUS" -eq 0 ]; then
     # Mobile ELI5 explainer, generated before publishing so it ships in the
     # same push. Best-effort: its exit status is logged but never fails the job.
     "${SCRIPT_DIR}/run_after_market_eli5.sh" "$TODAY"
     echo "ELI5 step exit=$? (see ${LOG_DIR}/after_market_eli5_${TODAY}.log)" >> "$LOG_FILE"
 
+        touch "$PUBLISH_PENDING" && touch "$SUCCESS_MARKER" || exit 1
+        /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
+            --report-html "$EXPECTED_HTML" \
+            --subject "Market Agents - After-Market Report - ${TODAY}" \
+            >> "$LOG_FILE" 2>&1 || true
+    fi
+fi
+
+if [ "$EXIT_STATUS" -eq 0 ]; then
     "${SCRIPT_DIR}/run_publish_reports.sh" >> "$LOG_FILE" 2>&1
     PUBLISH_STATUS=$?
     # Exit 3 = pushed to gh-pages, but GitHub Pages had not served the report yet
     # (typically a GitHub Pages/Actions incident). The report itself is fine, so
     # keep the success marker to avoid a costly regeneration and alert separately.
     if [ "$PUBLISH_STATUS" -eq 0 ] || [ "$PUBLISH_STATUS" -eq 3 ]; then
-        touch "$SUCCESS_MARKER"
-        # Email the HTML report on success.
-        /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
-            --report-html "$EXPECTED_HTML" \
-            --subject "Market Agents - After-Market Report - ${TODAY}" \
-            >> "$LOG_FILE" 2>&1 || true
+        rm -f "$PUBLISH_PENDING"
         if [ "$PUBLISH_STATUS" -eq 3 ]; then
             PUBLISH_LOG="${LOG_DIR}/publish_reports_${TODAY}.log"
             PAGES_LOG=$(tail -15 "$PUBLISH_LOG" 2>/dev/null || echo "(log unavailable)")
