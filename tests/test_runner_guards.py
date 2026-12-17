@@ -1,4 +1,4 @@
-"""The earnings-calendar pre-fetch guards in run_after_market_report.sh.
+"""Guards for scheduled earnings and after-market reports.
 No network: claude, the FMP skill script, publishing and email are all
 stubbed."""
 
@@ -160,3 +160,65 @@ def test_apikey_never_written_unmasked_to_logs(tmp_path):
     for path in (tmp_path / "logs").rglob("*"):
         if path.is_file():
             assert "SECRETKEY123" not in path.read_text(errors="ignore"), path
+
+
+def earnings_sandbox(tmp_path: Path) -> Path:
+    scripts = make_sandbox(tmp_path, "earnings_trade")
+    (scripts / "claude").write_text(
+        f"""#!/bin/sh
+printf '%s\\n' "$@" >> flags
+echo "synthetic-secret on stdout"
+echo "synthetic-secret on stderr" >&2
+case "$MODE" in
+    error) exit 42 ;;
+    false_success) echo "Execution error: synthetic-secret"; exit 0 ;;
+esac
+touch reports/earnings_trade_analysis_{TODAY}.html
+touch reports/earnings_trade_candidates_{TODAY}.json
+touch reports/earnings_trade_X_message_{TODAY}.md
+"""
+    )
+    (scripts / "validate_report_screening.py").write_text(
+        "import os, sys\nprint('synthetic-secret')\nsys.exit(os.environ['MODE']=='unavailable')\n"
+    )
+    (scripts / "send_report.py").write_text(
+        "import sys, pathlib\npathlib.Path('mail').write_text(str(sys.argv))\n"
+        "print('synthetic-secret')\n"
+    )
+    return scripts
+
+
+def test_earnings_no_raw_logs_or_alerts(tmp_path):
+    scripts = earnings_sandbox(tmp_path)
+    log = tmp_path / "logs" / f"earnings_trade_{TODAY}.log"
+    log.write_text("previous-sensitive-output\n")
+    for mode, expected in [("error", 42), ("false_success", 125), ("unavailable", 127)]:
+        result = run(tmp_path, scripts, MODE=mode)
+        assert result.returncode == expected
+        mail = (tmp_path / "mail").read_text()
+        assert f"exit={expected}" in mail
+        assert "previous-sensitive-output" not in mail
+        assert "synthetic-secret" not in mail
+        assert "synthetic-secret" not in log.read_text()
+    assert log.read_text().count("Starting at") == 9
+    flags = (tmp_path / "flags").read_text().splitlines()
+    assert "--no-session-persistence" in flags
+    assert not any(flag.startswith("--debug") for flag in flags)
+    assert flags[flags.index("--permission-mode") + 1] == "dontAsk"
+    tools = flags[flags.index("--tools") + 1].split(",")
+    assert {"Read", "Write", "Edit"} <= set(tools)
+    assert not {"Bash", "Grep", "Glob", "Agent", "default"}.intersection(tools)
+    denied = flags[flags.index("--disallowedTools") + 1].split()
+    assert {"Bash", "Read(//**/.mcp.json)", "Read(//**/.env*)"} <= set(denied)
+
+
+def test_earnings_pages_alert_omits_publish_log(tmp_path):
+    scripts = earnings_sandbox(tmp_path)
+    (scripts / "run_publish_reports.sh").write_text("#!/bin/sh\necho synthetic-secret\nexit 3\n")
+    (tmp_path / "logs" / f"publish_reports_{TODAY}.log").write_text("synthetic-secret")
+    assert run(tmp_path, scripts, MODE="success").returncode == 0
+    assert (tmp_path / "logs" / f".earnings_trade_{TODAY}.success").exists()
+    mail = (tmp_path / "mail").read_text()
+    assert "GitHub Pages ALERT" in mail
+    assert "synthetic-secret" not in mail
+    assert "synthetic-secret" not in (tmp_path / "logs" / f"earnings_trade_{TODAY}.log").read_text()
