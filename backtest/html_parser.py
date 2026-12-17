@@ -25,7 +25,7 @@ class TradeCandidate:
     ticker: str
     report_date: str  # YYYY-MM-DD from filename
     grade: str  # A/B/C/D
-    grade_source: str  # "html" | "inferred"
+    grade_source: str  # "json" | "html" | "inferred"
     score: Optional[float] = None  # 0-100, None if only grade available
     price: Optional[float] = None
     gap_size: Optional[float] = None
@@ -39,7 +39,7 @@ class EarningsReportParser:
     TICKER_FROM_TEXT_RE = re.compile(r"\$?([A-Z][A-Z0-9./-]{0,6})")
     SCORE_PTS_RE = re.compile(r"(\d+\.?\d*)\s*(?:pts|points|/\s*100)", re.I)
     SCORE_SLASH100_RE = re.compile(r"(\d+\.?\d*)\s*/\s*100")
-    SCORE_ELEMENT_RE = re.compile(r"\d+/5")
+    SCORE_ELEMENT_RE = re.compile(r"\d+\s*/\s*(?:3|5)\b")
     GRADE_CLASS_RE = re.compile(r"grade-([abcd])(?![a-z])", re.I)
     GRADE_TEXT_RE = re.compile(r"([ABCD])-(?:Grade|GRADE)", re.I)
     GRADE_LETTER_RE = re.compile(r"^([ABCD])$")
@@ -47,26 +47,44 @@ class EarningsReportParser:
     PRICE_RE = re.compile(r"\$(\d+\.?\d*)")
 
     def parse_all_reports(self, reports_dir: str) -> List[TradeCandidate]:
-        """Parse all earnings trade HTML reports in a directory."""
-        reports_path = Path(reports_dir)
-        html_files = sorted(reports_path.glob("earnings_trade_analysis_*.html"))
+        """Use JSON per date, preserving HTML-only archives and screening failures."""
+        from backtest.json_parser import parse_candidates_json
 
-        logger.info(f"Found {len(html_files)} earnings trade HTML files in {reports_dir}")
-
-        all_candidates = []
-        for html_file in html_files:
-            try:
-                candidates = self.parse_single_report(str(html_file))
-                all_candidates.extend(candidates)
-            except ScreeningUnavailableError:
-                # Availability failures invalidate the batch; never silently skip a day.
-                raise
-            except Exception as e:
-                logger.error(f"Failed to parse {html_file.name}: {e}")
-
-        deduped = self._deduplicate(all_candidates)
-        logger.info(f"Parsed {len(deduped)} unique trade candidates from {len(html_files)} files")
-        return deduped
+        root = Path(reports_dir)
+        files = sorted(
+            f
+            for f in root.glob("earnings_trade_analysis_*.html")
+            if re.fullmatch(r"earnings_trade_analysis_\d{4}-\d{2}-\d{2}", f.stem)
+        )
+        artifacts = {
+            f.stem.removeprefix("earnings_trade_candidates_"): f
+            for f in root.glob("earnings_trade_candidates_*.json")
+            if re.fullmatch(r"earnings_trade_candidates_\d{4}-\d{2}-\d{2}", f.stem)
+        }
+        candidates: List[TradeCandidate] = []
+        for html in files:
+            day = html.stem.removeprefix("earnings_trade_analysis_")
+            artifact = artifacts.pop(day, None)
+            if artifact is None:
+                candidates.extend(self.parse_single_report(str(html)))
+                continue
+            rows = parse_candidates_json(str(artifact), expected_date=day)
+            if rows:
+                try:
+                    html_rows = self.parse_single_report(str(html))
+                except ScreeningUnavailableError:
+                    raise
+                except (OSError, UnicodeError) as exc:
+                    logger.warning("Cannot compare %s with JSON: %s", html.name, exc)
+                else:
+                    if not html_rows:
+                        logger.warning(
+                            "%s: HTML yielded no candidates, using %d from JSON", day, len(rows)
+                        )
+            candidates.extend(rows)
+        for day, artifact in artifacts.items():
+            candidates.extend(parse_candidates_json(str(artifact), expected_date=day))
+        return self._deduplicate(sorted(candidates, key=lambda row: row.report_date))
 
     def parse_single_report(self, filepath: str) -> List[TradeCandidate]:
         """Parse a single HTML report file."""
@@ -232,7 +250,7 @@ class EarningsReportParser:
         # 4. h2 heading (may contain "$FBK" or "$CRDO ⭐⭐⭐")
         el = card.find("h2")
         if el:
-            text = el.get_text(strip=True)
+            text = el.get_text(" ", strip=True)
             m = self.TICKER_FROM_TEXT_RE.search(text)
             if m:
                 ticker = self._clean_ticker(m.group(1))
@@ -242,7 +260,7 @@ class EarningsReportParser:
         # 5. h3 heading (e.g. "$CIFR - Cipher Mining Inc")
         el = card.find("h3")
         if el:
-            text = el.get_text(strip=True)
+            text = el.get_text(" ", strip=True)
             m = self.TICKER_FROM_TEXT_RE.search(text)
             if m:
                 ticker = self._clean_ticker(m.group(1))
@@ -726,7 +744,7 @@ class EarningsReportParser:
                     value_el = metric.find(class_=re.compile(r"metric-value|value"))
                     if value_el:
                         text = value_el.get_text(strip=True)
-                        m = re.search(r"(\d+\.?\d*)%", text)
+                        m = re.search(r"([+-]?\d+\.?\d*)%", text)
                         if m:
                             return float(m.group(1))
 
@@ -734,7 +752,7 @@ class EarningsReportParser:
         for el in card.find_all(class_=re.compile(r"tech-badge|badge")):
             text = el.get_text(strip=True).lower()
             if "gap" in text:
-                m = re.search(r"(\d+\.?\d*)%", text)
+                m = re.search(r"([+-]?\d+\.?\d*)%", text)
                 if m:
                     return float(m.group(1))
 

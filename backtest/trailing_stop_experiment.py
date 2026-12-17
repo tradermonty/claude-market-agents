@@ -308,7 +308,9 @@ def parse_args():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--reports-dir", default="reports/", help="Directory with earnings trade HTML reports"
+        "--reports-dir",
+        default="reports/",
+        help="Directory with earnings candidate JSON and legacy HTML reports",
     )
     parser.add_argument(
         "--output-dir", default="reports/trailing_experiment/", help="CSV output directory"
