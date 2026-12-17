@@ -14,6 +14,6 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _block_kill_switch_email():
+def alert():
     with patch("live.executor._send_kill_switch_alert") as mocked:
         yield mocked

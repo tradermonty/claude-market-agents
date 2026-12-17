@@ -345,7 +345,7 @@ class StateDB:
             )
             conn.commit()
 
-    def update_stop_order_id(self, position_id: int, stop_order_id: str) -> None:
+    def update_stop_order_id(self, position_id: int, stop_order_id: Optional[str]) -> None:
         """Update the stop order ID for a position."""
         with self._connect() as conn:
             conn.execute(

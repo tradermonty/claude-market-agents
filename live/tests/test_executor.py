@@ -11,6 +11,7 @@ from live.executor import (
     KillSwitchError,
     StrategyMismatchError,
     _is_market_hours_et,
+    _send_kill_switch_alert,
     execute_poll_phase,
     execute_signals,
 )
@@ -38,6 +39,7 @@ def db() -> StateDB:
 def mock_alpaca() -> MagicMock:
     client = MagicMock(
         spec_set=[
+            "latest_ask",
             "cancel_order",
             "place_order",
             "place_bracket_order",
@@ -49,6 +51,7 @@ def mock_alpaca() -> MagicMock:
         ]
     )
     client.get_order_by_client_id.return_value = None
+    client.latest_ask.return_value = 100.0
     client.get_positions.return_value = []
     client.get_account.return_value = {"buying_power": "100000"}
     client.get_clock.return_value = {"is_open": False}
@@ -315,8 +318,9 @@ class TestPhaseA:
             skip_time_check=True,
         )
 
-        # Should proceed to market sell (not treated as stop filled)
-        mock_alpaca.place_order.assert_called_once()
+        # Unconfirmed cancellation must not cause a second sell.
+        mock_alpaca.place_order.assert_not_called()
+        assert db.is_kill_switch_on()
 
     def test_stop_cancel_500_not_treated_as_filled(self, config, db, mock_alpaca):
         """HTTP 500 should not be treated as stop filled."""
@@ -363,8 +367,9 @@ class TestPhaseA:
             skip_time_check=True,
         )
 
-        # Should attempt market sell (not treated as stop filled)
-        mock_alpaca.place_order.assert_called_once()
+        # Unconfirmed cancellation must not cause a second sell.
+        mock_alpaca.place_order.assert_not_called()
+        assert db.is_kill_switch_on()
 
 
 class TestIdempotency:
@@ -423,9 +428,9 @@ class TestPhaseC:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "NEW1", "qty": 10, "stop_price": 90.0},
-                {"ticker": "NEW2", "qty": 10, "stop_price": 90.0},
-                {"ticker": "NEW3", "qty": 10, "stop_price": 90.0},
+                {"ticker": "NEW1", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
+                {"ticker": "NEW2", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
+                {"ticker": "NEW3", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -461,7 +466,7 @@ class TestBracketOrder:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -498,7 +503,7 @@ class TestBracketOrder:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -542,7 +547,7 @@ class TestKillSwitchOnStopFailure:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -567,7 +572,7 @@ class TestEntryTimeGuard:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -609,7 +614,7 @@ class TestEntryTimeGuard:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -645,7 +650,7 @@ class TestDailyOrderLimit:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "NEWSTOCK", "qty": 10, "stop_price": 90.0},
+                {"ticker": "NEWSTOCK", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -671,7 +676,7 @@ class TestBuyingPowerCheck:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -702,7 +707,7 @@ class TestDryRun:
                 }
             ],
             entries=[
-                {"ticker": "MSFT", "qty": 10, "stop_price": 90.0},
+                {"ticker": "MSFT", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ],
         )
 
@@ -735,7 +740,7 @@ class TestOPGSkipsBracket:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -771,7 +776,7 @@ class TestOPGBlockedDuringMarketHours:
         # Mock _is_market_hours_et to return True
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -796,7 +801,7 @@ class TestOPGBlockedDuringMarketHours:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -983,7 +988,7 @@ class TestSkipPoll:
 
         signals = _make_signals(
             entries=[
-                {"ticker": "AAPL", "qty": 10, "stop_price": 90.0},
+                {"ticker": "AAPL", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ]
         )
 
@@ -1048,8 +1053,8 @@ class TestPlacePhaseSlotCalculation:
                 }
             ],
             entries=[
-                {"ticker": "NEW1", "qty": 10, "stop_price": 90.0},
-                {"ticker": "NEW2", "qty": 10, "stop_price": 90.0},
+                {"ticker": "NEW1", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
+                {"ticker": "NEW2", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ],
         )
 
@@ -1285,7 +1290,7 @@ class TestExitIdempotentTerminalNotCounted:
                 }
             ],
             entries=[
-                {"ticker": "NEW1", "qty": 10, "stop_price": 90.0},
+                {"ticker": "NEW1", "qty": 10, "report_price": 100.0, "stop_price": 90.0},
             ],
         )
 
@@ -1610,3 +1615,136 @@ class TestPollDayModeSingleQuery:
 
         # get_pending_orders must be called exactly once (not twice)
         assert spy.call_count == 1
+
+
+def pending_buy(db, symbol):
+    db.add_order(
+        client_order_id=f"{TRADE_DATE}_{symbol}_entry_buy",
+        ticker=symbol,
+        side="buy",
+        intent="entry",
+        trade_date=TRADE_DATE,
+        qty=10,
+        alpaca_order_id=symbol,
+        planned_stop_price=90.0,
+    )
+
+
+def fill(status="filled", qty=10):
+    return {"status": status, "filled_qty": str(qty), "qty": "10", "filled_avg_price": "100.0"}
+
+
+def test_later_fill_protected_after_failure(db, mock_alpaca, opg_config, alert):
+    pending_buy(db, "AAA")
+    mock_alpaca.get_order.return_value = fill()
+    mock_alpaca.place_order.side_effect = [RuntimeError("stop failed"), {"id": "safe"}]
+    with patch("live.executor.time.sleep"):
+        first = execute_poll_phase(opg_config, db, mock_alpaca, TRADE_DATE, "p1")
+        assert first["unprotected"] == 1
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+        pending_buy(db, "BBB")
+        second = execute_poll_phase(opg_config, db, mock_alpaca, TRADE_DATE, "p2")
+        assert second["stops_placed"] == 1
+        assert db.is_kill_switch_on()
+        assert mock_alpaca.place_order.call_args.kwargs["symbol"] == "BBB"
+        assert mock_alpaca.place_order.call_args.kwargs["type"] == "stop"
+
+
+@pytest.mark.parametrize(
+    ("status", "shares"), [("canceled", 4), ("filled", 10), ("pending_cancel", 4)]
+)
+def test_partial_reconciliation(db, mock_alpaca, opg_config, alert, status, shares):
+    pending_buy(db, "ABC")
+    mock_alpaca.get_order.side_effect = [fill("partially_filled", 3), fill(status, shares)]
+    mock_alpaca.place_order.return_value = {"id": "safe"}
+    with patch("live.executor.time.sleep"):
+        execute_poll_phase(opg_config, db, mock_alpaca, TRADE_DATE, "poll", poll_timeout=1)
+    mock_alpaca.cancel_order.assert_called_once_with("ABC")
+    if status == "pending_cancel":
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+        mock_alpaca.place_order.assert_not_called()
+        assert db.get_pending_orders(TRADE_DATE)
+    else:
+        assert mock_alpaca.place_order.call_args.kwargs["qty"] == shares
+        assert db.get_open_positions()[0]["actual_shares"] == shares
+        assert not db.get_pending_orders(TRADE_DATE, intent="entry")
+
+
+@pytest.mark.parametrize("status", ["expired", "canceled"])
+def test_terminal_stop_then_sell_failure(config, db, mock_alpaca, alert, status):
+    pid = db.add_position(
+        ticker="ABC",
+        entry_date=TRADE_DATE,
+        entry_price=100,
+        target_shares=10,
+        actual_shares=10,
+        invested=1000,
+        stop_price=90,
+        stop_order_id="old",
+        score=None,
+        grade=None,
+        grade_source=None,
+        report_date=None,
+        company_name=None,
+        gap_size=None,
+    )
+    mock_alpaca.cancel_order.side_effect = _make_http_error(422, {"code": 42210000})
+    mock_alpaca.get_order.return_value = fill(status, 0)
+    mock_alpaca.place_order.side_effect = RuntimeError("sell failed")
+    signals = _make_signals(
+        exits=[
+            {
+                "ticker": "ABC",
+                "qty": 10,
+                "position_id": pid,
+                "stop_order_id": "old",
+                "entry_price": 100,
+            }
+        ],
+        entries=[{"ticker": "XYZ", "qty": 10, "report_price": 100, "stop_price": 90}],
+    )
+    execute_signals(config, db, mock_alpaca, signals, TRADE_DATE, RUN_ID, skip_time_check=True)
+    mock_alpaca.place_order.assert_called_once()
+    assert mock_alpaca.place_order.call_args.kwargs["side"] == "sell"
+    mock_alpaca.place_bracket_order.assert_not_called()
+    assert db.get_open_positions()[0]["stop_order_id"] is None
+    assert db.is_kill_switch_on()
+    alert.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("ask", "qty"), [(1000, 10), (100, 111), (float("nan"), 10), (0, 10), (TimeoutError(), 10)]
+)
+def test_unsafe_entry_blocked(config, db, mock_alpaca, ask, qty):
+    mock_alpaca.latest_ask.side_effect = [ask]
+    signals = _make_signals(
+        entries=[{"ticker": "ABC", "qty": qty, "report_price": 100, "stop_price": 90}]
+    )
+    counts = execute_signals(
+        config, db, mock_alpaca, signals, TRADE_DATE, RUN_ID, skip_time_check=True
+    )
+    assert counts["skipped"] == 1
+    mock_alpaca.place_order.assert_not_called()
+    mock_alpaca.place_bracket_order.assert_not_called()
+
+
+def test_alert_command_uses_ticker_and_quantity():
+    with patch("subprocess.run") as send:
+        _send_kill_switch_alert("XYZ", RuntimeError("cannot protect"), 4, 10, 100.0)
+    send.assert_called_once()
+    args = send.call_args.args[0]
+    assert "XYZ" in args[args.index("--subject") + 1]
+    assert "4 of 10" in args[args.index("--alert-text") + 1]
+
+
+def test_rotation_rejects_bad_candidate_before_cancel(config, db, mock_alpaca):
+    signals = _make_signals(
+        exits=[{"ticker": "OLD", "qty": 10, "reason": "rotated_out", "stop_order_id": "old-stop"}],
+        entries=[{"ticker": "XYZ", "qty": 10, "report_price": 10, "stop_price": 9}],
+    )
+    execute_signals(config, db, mock_alpaca, signals, TRADE_DATE, RUN_ID, skip_time_check=True)
+    mock_alpaca.cancel_order.assert_not_called()
+    mock_alpaca.place_order.assert_not_called()
+    mock_alpaca.place_bracket_order.assert_not_called()

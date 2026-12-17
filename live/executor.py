@@ -21,9 +21,11 @@ Usage:
 import argparse
 import json
 import logging
+import math
 import sys
 import time
 import uuid
+from contextlib import suppress
 from datetime import datetime
 from typing import Any, Dict, List
 
@@ -73,10 +75,10 @@ def _send_kill_switch_alert(
     alert_text = (
         f"KILL SWITCH activated automatically by executor.py at "
         f"{datetime.now().isoformat()}.\n\n"
-        f"Reason: failed to place GTC stop order for ticker '{ticker}'.\n"
+        f"Reason: protection or exit requires review for ticker '{ticker}'.\n"
         f"Underlying error: {type(err).__name__}: {err}\n\n"
         f"Filled qty: {filled_qty} of {target_qty} @ {fill_price} "
-        f"(UNPROTECTED — manual stop placement required).\n\n"
+        f"(check broker orders and exposure before acting).\n\n"
         f"Until kill_switch is set back to false in live/state.db, all "
         f"daily entry generation will halt. Re-enable with:\n"
         f"{sql_remediation_example}"
@@ -98,7 +100,7 @@ def _send_kill_switch_alert(
                 f"Market Agents - KILL SWITCH ACTIVATED ({ticker})",
             ],
             timeout=30,
-            check=False,
+            check=True,
         )
     except Exception as notify_err:
         logger.error("Failed to send kill-switch alert email: %s", notify_err)
@@ -126,27 +128,6 @@ def _is_duplicate_order_error(e: Exception) -> bool:
         return False  # Unknown -> not duplicate
 
 
-def _is_order_not_cancelable(e: requests.HTTPError) -> bool:
-    """Check if cancel failed because order is already filled/expired.
-
-    Uses Alpaca error code as primary discriminant, message as fallback.
-    """
-    if e.response is None or e.response.status_code != 422:
-        return False
-    try:
-        body = e.response.json()
-        # Alpaca error codes: 42210000 = "order is not cancelable"
-        code = body.get("code")
-        if code is not None:
-            return bool(code == 42210000)
-        # code absent -> fall back to message
-        msg = body.get("message", "").lower()
-        return "not cancelable" in msg or "already filled" in msg
-    except (ValueError, AttributeError):
-        # JSON parse failed -> unknown 422 -> safe side: not cancelable = False
-        return False
-
-
 def _parse_fill_price(order: dict, context: str) -> float | None:
     """Extract fill price from order dict. Returns None if unavailable."""
     raw = order.get("filled_avg_price")
@@ -154,7 +135,8 @@ def _parse_fill_price(order: dict, context: str) -> float | None:
         logger.warning("filled_avg_price is None for %s, deferring", context)
         return None
     try:
-        return float(raw)
+        price = float(raw)
+        return price if math.isfinite(price) and price > 0 else None
     except (TypeError, ValueError):
         logger.warning("filled_avg_price invalid '%s' for %s", raw, context)
         return None
@@ -182,6 +164,36 @@ def _generate_run_id(trade_date: str) -> str:
     return f"exec-{trade_date}-{short_uuid}"
 
 
+def halt_and_alert(
+    db: StateDB, ticker: str, error: Exception, shares: int, price: float, target: int | None = None
+) -> None:
+    logger.critical("Protection requires review for %s: %s", ticker, error)
+    db.set_kill_switch(True)
+    _send_kill_switch_alert(ticker, error, shares, target, price)
+
+
+def _entry_safe(client: AlpacaClient, config: LiveConfig, entry: dict, qty: int) -> bool:
+    """Fail closed at submission. Market fills can still slip after this check."""
+    try:
+        ask = client.latest_ask(entry["ticker"])
+        price = float(entry["report_price"])
+        stop = float(entry["stop_price"])
+        return (
+            type(qty) is int
+            and qty > 0
+            and math.isfinite(ask)
+            and math.isfinite(price)
+            and 0 < stop < ask
+            and price > 0
+            and abs(price - ask) <= 0.10 * ask
+            and qty * ask <= config.position_size * 1.10
+            and stop == round(price * (1 - config.stop_loss_pct / 100), 2)
+        )
+    except Exception as exc:
+        logger.warning("Entry quote unavailable for %s (%s)", entry["ticker"], type(exc).__name__)
+        return False
+
+
 def _poll_orders(
     alpaca_client: AlpacaClient | None,
     state_db: StateDB,
@@ -202,6 +214,7 @@ def _poll_orders(
     assert alpaca_client is not None
 
     results = {}
+    partials: dict[str, dict] = {}
     pending = list(order_ids)
     elapsed = 0
 
@@ -245,6 +258,7 @@ def _poll_orders(
                     filled_qty,
                 )
             elif status == "partially_filled":
+                partials[alpaca_id] = order
                 filled_qty = _parse_fill_qty(order)
                 try:
                     total_qty = int(order.get("qty", 0) or 0)
@@ -271,6 +285,27 @@ def _poll_orders(
                 "done_for_day",
                 "suspended",
             ):
+                # A canceled buy can still have executed shares.
+                if ("entry" in item or "planned_stop_price" in item) and _parse_fill_qty(order) > 0:
+                    if _parse_fill_price(order, ticker) is None:
+                        halt_and_alert(
+                            state_db,
+                            ticker,
+                            ValueError("Missing partial fill price"),
+                            _parse_fill_qty(order),
+                            0,
+                        )
+                        still_pending.append(item)
+                        continue
+                    state_db.update_order_status(
+                        db_id,
+                        status=status,
+                        filled_qty=_parse_fill_qty(order),
+                        fill_price=float(order["filled_avg_price"]),
+                        remaining_qty=0,
+                    )
+                    results[alpaca_id] = order
+                    continue
                 reason = order.get("reject_reason") or status
                 state_db.update_order_status(
                     db_id,
@@ -286,6 +321,41 @@ def _poll_orders(
 
     if pending:
         for item in pending:
+            aid = item["alpaca_order_id"]
+            if aid in partials and ("entry" in item or "planned_stop_price" in item):
+                # Freeze the size before submitting one protective order. A fill
+                # may race the cancellation, so use the final broker quantity.
+                partial = partials[aid]
+                try:
+                    with suppress(requests.HTTPError):
+                        alpaca_client.cancel_order(aid)
+                    final = alpaca_client.get_order(aid)
+                    shares = _parse_fill_qty(final)
+                    price = _parse_fill_price(final, item["ticker"])
+                    if (
+                        final["status"] not in ("filled", "canceled", "expired")
+                        or not 0 < _parse_fill_qty(partial) <= shares <= item["qty"]
+                        or price is None
+                    ):
+                        raise ValueError("Partial entry not settled")
+                    state_db.update_order_status(
+                        item["db_order_id"],
+                        status=final["status"],
+                        filled_qty=shares,
+                        fill_price=price,
+                        remaining_qty=0,
+                    )
+                    results[aid] = final
+                except Exception as error:
+                    halt_and_alert(
+                        state_db,
+                        item["ticker"],
+                        error,
+                        _parse_fill_qty(partial),
+                        _parse_fill_price(partial, item["ticker"]) or 0,
+                        item["qty"],
+                    )
+                continue
             logger.warning(
                 "Order poll timeout: %s (%s)",
                 item["ticker"],
@@ -390,61 +460,19 @@ def execute_signals(
 
         logger.info("Phase A: processing exit for %s (position_id=%s)", ticker, position_id)
 
-        # A-1/A-2: Cancel existing stop order
-        if stop_order_id:
-            if not dry_run:
-                try:
-                    client.cancel_order(stop_order_id)
-                    logger.info("Canceled stop order %s for %s", stop_order_id, ticker)
-                except requests.HTTPError as e:
-                    if _is_order_not_cancelable(e):
-                        logger.info(
-                            "Stop already filled for %s (HTTP 422), skipping market sell",
-                            ticker,
-                        )
-                        if position_id and stop_order_id:
-                            try:
-                                filled_order = client.get_order(stop_order_id)
-                                raw_price = filled_order.get("filled_avg_price")
-                                if raw_price is None:
-                                    raise ValueError("filled_avg_price is None")
-                                exit_price = float(raw_price)
-                                entry_price = ex.get("entry_price", 0)
-                                qty_val = ex.get("qty", 0)
-                                pnl = (exit_price - entry_price) * qty_val
-                                return_pct = (
-                                    ((exit_price / entry_price) - 1) * 100 if entry_price else 0
-                                )
-                                state_db.close_position(
-                                    position_id=position_id,
-                                    exit_date=trade_date,
-                                    exit_price=exit_price,
-                                    exit_reason="stop_filled",
-                                    pnl=pnl,
-                                    return_pct=return_pct,
-                                )
-                                counts["exits_executed"] += 1
-                            except Exception as fetch_err:
-                                logger.critical(
-                                    "STOP FILLED for %s but cannot retrieve fill price: %s. "
-                                    "Position left OPEN for reconciliation.",
-                                    ticker,
-                                    fetch_err,
-                                )
-                                counts["stop_filled_unresolved"] += 1
-                        continue
-                    else:
-                        logger.error(
-                            "Failed to cancel stop %s: HTTP %s",
-                            stop_order_id,
-                            e.response.status_code if e.response else "?",
-                        )
-                except Exception as e:
-                    logger.error("Failed to cancel stop %s: %s", stop_order_id, e)
-            else:
-                logger.info("[DRY RUN] Would cancel stop %s for %s", stop_order_id, ticker)
+        # The generator puts the rotation candidate first. Do not liquidate
+        # the existing holding for an already ineligible replacement.
+        if (
+            not dry_run
+            and ex.get("reason") == "rotated_out"
+            and (
+                not entries or not _entry_safe(client, config, entries[0], entries[0].get("qty", 0))
+            )
+        ):
+            counts["skipped"] += 1
+            continue
 
-        # A-3: Place market sell
+        # Resolve retries before removing protection.
         client_order_id = f"{trade_date}_{ticker}_exit_sell"
 
         # Idempotency: check local DB
@@ -499,6 +527,49 @@ def execute_signals(
             counts["exits_executed"] += 1
             continue
 
+        # A-1/A-2: Cancel existing stop order
+        if stop_order_id:
+            try:
+                client.cancel_order(stop_order_id)
+                logger.info("Canceled stop order %s for %s", stop_order_id, ticker)
+            except requests.HTTPError as e:
+                try:
+                    if e.response is None or e.response.status_code != 422:
+                        raise
+                    prior = client.get_order(stop_order_id)
+                    status = prior.get("status")
+                    if status == "filled" and position_id:
+                        exit_price = float(prior["filled_avg_price"])
+                        if (
+                            not math.isfinite(exit_price)
+                            or exit_price <= 0
+                            or int(prior["filled_qty"]) != qty
+                        ):
+                            raise ValueError("Unverified stop fill")
+                        entry_price = ex.get("entry_price", 0)
+                        state_db.close_position(
+                            position_id=position_id,
+                            exit_date=trade_date,
+                            exit_price=exit_price,
+                            exit_reason="stop_filled",
+                            pnl=(exit_price - entry_price) * qty,
+                            return_pct=(exit_price / entry_price - 1) * 100 if entry_price else 0,
+                        )
+                        counts["exits_executed"] += 1
+                        continue
+                    if status not in ("canceled", "expired") or int(prior["filled_qty"]) != 0:
+                        raise ValueError("Stop cancellation or remaining quantity uncertain")
+                except Exception as err:
+                    halt_and_alert(state_db, ticker, err, qty, ex.get("entry_price", 0))
+                    counts["stop_filled_unresolved"] += 1
+                    continue
+            except Exception as err:
+                halt_and_alert(state_db, ticker, err, qty, ex.get("entry_price", 0))
+                counts["skipped"] += 1
+                continue
+            if position_id:
+                state_db.update_stop_order_id(position_id, None)
+
         try:
             order = client.place_order(
                 symbol=ticker,
@@ -508,6 +579,8 @@ def execute_signals(
                 time_in_force="day",
                 client_order_id=client_order_id,
             )
+            if order.get("status") in TERMINAL_STATUSES and order["status"] != "filled":
+                raise ValueError("Exit order not accepted")
             alpaca_order_id = order["id"]
             db_order_id = state_db.add_order(
                 client_order_id=client_order_id,
@@ -527,12 +600,13 @@ def execute_signals(
                     "position_id": position_id,
                     "entry_price": ex.get("entry_price", 0),
                     "exit_reason": ex.get("reason", "signal_exit"),
+                    "qty": qty,
                 }
             )
             counts["exits_executed"] += 1
             logger.info("Placed sell order for %s: %s", ticker, alpaca_order_id)
         except Exception as e:
-            logger.error("Failed to place sell order for %s: %s", ticker, e)
+            halt_and_alert(state_db, ticker, e, qty, ex.get("entry_price", 0))
             counts["skipped"] += 1
 
     # ── Phase B: Sell Polling ───────────────────────────────────────────
@@ -543,6 +617,14 @@ def execute_signals(
         position_id = item.get("position_id")
         if alpaca_id in sell_results and position_id:
             result = sell_results[alpaca_id]
+            if result.get("status") != "filled":
+                halt_and_alert(
+                    state_db,
+                    item["ticker"],
+                    RuntimeError("Exit did not fill"),
+                    item["qty"],
+                    item["entry_price"],
+                )
             if result.get("status") == "filled":
                 fill_price = _parse_fill_price(result, f"sell/{item.get('ticker')}")
                 if fill_price is None:
@@ -626,6 +708,13 @@ def execute_signals(
         # Slot check
         if real_available <= 0:
             logger.warning("No slots available, skipping entry for %s", ticker)
+            counts["skipped"] += 1
+            continue
+
+        if not dry_run and (
+            state_db.is_kill_switch_on() or not _entry_safe(client, config, entry, qty)
+        ):
+            logger.warning("Entry blocked by protection or quote guard for %s", ticker)
             counts["skipped"] += 1
             continue
 
@@ -819,7 +908,7 @@ def execute_signals(
 
             if alpaca_id in buy_results:
                 result = buy_results[alpaca_id]
-                if result.get("status") == "filled":
+                if result.get("status") == "filled" or _parse_fill_qty(result) > 0:
                     fill_price = _parse_fill_price(result, f"buy/{ticker}")
                     if fill_price is None:
                         continue  # Defer — will be picked up next poll
@@ -827,7 +916,7 @@ def execute_signals(
                     actual_stop_order_id = item.get("stop_leg_id")
 
                     # If not bracket, place separate GTC stop
-                    if not item["used_bracket"]:
+                    if not item["used_bracket"] or result.get("status") in ("canceled", "expired"):
                         stop_client_id = f"{trade_date}_{ticker}_stop_sell"
                         try:
                             stop_order = client.place_order(
@@ -839,6 +928,8 @@ def execute_signals(
                                 stop_price=item["stop_price"],
                                 client_order_id=stop_client_id,
                             )
+                            if stop_order.get("status") in TERMINAL_STATUSES:
+                                raise ValueError("Protective order not active")
                             actual_stop_order_id = stop_order["id"]
                             state_db.add_order(
                                 client_order_id=stop_client_id,
@@ -862,17 +953,9 @@ def execute_signals(
                                 ticker,
                                 e,
                             )
-                            state_db.set_kill_switch(True)
                             actual_stop_order_id = None
-                            # Fire an alert email so a human notices within
-                            # minutes rather than weeks (2026-03-17 incident
-                            # had this exact path go silent for ~1.5 months).
-                            _send_kill_switch_alert(
-                                ticker=ticker,
-                                err=e,
-                                filled_qty=filled_qty,
-                                target_qty=item.get("qty"),
-                                fill_price=fill_price,
+                            halt_and_alert(
+                                state_db, ticker, e, filled_qty, fill_price, item.get("qty")
                             )
 
                     # Record position
@@ -968,8 +1051,7 @@ def execute_poll_phase(
         )
 
     if state_db.is_kill_switch_on():
-        logger.critical("KILL SWITCH is ON. Aborting poll phase.")
-        raise KillSwitchError("Kill switch is ON (poll phase)")
+        logger.warning("Kill switch active. Continuing protective polling.")
 
     state_db.add_run_log(
         run_id=run_id,
@@ -1041,7 +1123,7 @@ def execute_poll_phase(
             continue
 
         result = fill_results[alpaca_id]
-        if result.get("status") != "filled":
+        if result.get("status") != "filled" and _parse_fill_qty(result) <= 0:
             continue
 
         counts["filled"] += 1
@@ -1085,7 +1167,15 @@ def execute_poll_phase(
                 stop_client_id = f"{trade_date}_{ticker}_stop_sell_retry"
 
         # Check planned_stop_price
-        if planned_stop is None:
+        if planned_stop is None or not math.isfinite(planned_stop) or planned_stop <= 0:
+            halt_and_alert(
+                state_db,
+                ticker,
+                ValueError("Invalid planned stop"),
+                filled_qty,
+                fill_price,
+                item["qty"],
+            )
             logger.critical(
                 "UNPROTECTED POSITION: planned_stop_price is NULL for %s",
                 ticker,
@@ -1116,6 +1206,8 @@ def execute_poll_phase(
                 stop_price=planned_stop,
                 client_order_id=stop_client_id,
             )
+            if stop_order.get("status") in TERMINAL_STATUSES:
+                raise ValueError("Protective order not active")
             stop_order_id = stop_order["id"]
             state_db.add_order(
                 client_order_id=stop_client_id,
@@ -1137,8 +1229,15 @@ def execute_poll_phase(
         except Exception as e:
             if _is_duplicate_order_error(e):
                 logger.warning("Duplicate stop order for %s (idempotent): %s", ticker, e)
-                existing = client.get_order_by_client_id(stop_client_id)
-                if existing:
+                try:
+                    existing = client.get_order_by_client_id(stop_client_id)
+                except Exception:
+                    existing = None
+                if (
+                    existing
+                    and existing.get("status") in ("accepted", "new", "pending_new")
+                    and str(existing.get("qty")) == str(filled_qty)
+                ):
                     stop_order_id = existing["id"]
                     state_db.add_order(
                         client_order_id=stop_client_id,
@@ -1156,6 +1255,7 @@ def execute_poll_phase(
                         "Duplicate error but stop not found on Alpaca for %s",
                         ticker,
                     )
+                    halt_and_alert(state_db, ticker, e, filled_qty, fill_price, item["qty"])
                     counts["unprotected"] += 1
                     unprotected_tickers.append(ticker)
             else:
@@ -1164,7 +1264,7 @@ def execute_poll_phase(
                     ticker,
                     e,
                 )
-                state_db.set_kill_switch(True)
+                halt_and_alert(state_db, ticker, e, filled_qty, fill_price, item["qty"])
                 counts["unprotected"] += 1
                 unprotected_tickers.append(ticker)
 
@@ -1177,7 +1277,7 @@ def execute_poll_phase(
             item["qty"],
             filled_qty,
             planned_stop,
-            stop_client_id if counts["stops_placed"] > 0 else None,
+            stop_client_id if ticker not in unprotected_tickers else None,
         )
 
     # Final summary
@@ -1207,7 +1307,6 @@ def execute_poll_phase(
         counts["unprotected"],
         counts["still_pending"],
     )
-    # TODO: Add Slack/email notification for unprotected positions
     return counts
 
 

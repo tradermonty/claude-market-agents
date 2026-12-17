@@ -291,3 +291,26 @@ class TestCancelOrder:
             timeout=30,
         )
         assert result == {}
+
+
+def test_latest_ask_requires_fresh_matching_quote():
+    from datetime import datetime, timezone
+
+    client = _make_client()
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
+    with patch.object(client.session, "get") as get:
+        response = get.return_value
+        data = {"symbol": "XYZ", "quote": {"ap": 123.45, "t": timestamp}}
+        response.json.return_value = data
+        assert client.latest_ask("XYZ") == 123.45
+        get.assert_called_once_with(
+            "https://data.alpaca.markets/v2/stocks/XYZ/quotes/latest",
+            params={"feed": "iex"},
+            timeout=5,
+            allow_redirects=False,
+        )
+        with pytest.raises(ValueError, match="symbol"):
+            client.latest_ask("ABC")
+        data["quote"]["t"] = "2020-01-01T00:00:00Z"
+        with pytest.raises(ValueError, match="timestamp"):
+            client.latest_ask("XYZ")
