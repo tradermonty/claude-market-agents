@@ -126,7 +126,7 @@ class BacktestMetrics:
 
     # Grade breakdown
     grade_metrics: List[GradeMetrics]
-    grade_metrics_html_only: List[GradeMetrics]  # grade_source="html" only
+    grade_metrics_html_only: List[GradeMetrics]  # Legacy field name: explicit HTML and JSON grades
 
     # Score ranges
     score_range_metrics: List[ScoreRangeMetrics]
@@ -341,7 +341,7 @@ class MetricsCalculator:
         """Calculate metrics per grade."""
         filtered = trades
         if html_only:
-            filtered = [t for t in trades if t.grade_source == "html"]
+            filtered = [t for t in trades if t.grade_source in ("html", "json")]
 
         by_grade: Dict[str, List[TradeResult]] = {}
         for t in filtered:
@@ -459,9 +459,17 @@ class MetricsCalculator:
 
     def _ab_vs_cd_test(self, trades: List[TradeResult]) -> Optional[StatTestResult]:
         """Welch t-test: A/B grade returns vs C/D grade returns."""
-        # Use HTML-sourced grades only for the test
-        ab = [t.return_pct for t in trades if t.grade in ("A", "B") and t.grade_source == "html"]
-        cd = [t.return_pct for t in trades if t.grade in ("C", "D") and t.grade_source == "html"]
+        # Exclude inferred grades for the test
+        ab = [
+            t.return_pct
+            for t in trades
+            if t.grade in ("A", "B") and t.grade_source in ("html", "json")
+        ]
+        cd = [
+            t.return_pct
+            for t in trades
+            if t.grade in ("C", "D") and t.grade_source in ("html", "json")
+        ]
 
         if len(ab) < 2 or len(cd) < 2:
             return None

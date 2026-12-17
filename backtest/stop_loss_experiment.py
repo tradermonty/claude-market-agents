@@ -30,7 +30,9 @@ def parse_args():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--reports-dir", default="reports/", help="Directory with earnings trade HTML reports"
+        "--reports-dir",
+        default="reports/",
+        help="Directory with earnings candidate JSON and legacy HTML reports",
     )
     parser.add_argument(
         "--position-size", type=float, default=10000, help="Position size per trade ($)"

@@ -14,7 +14,7 @@ import re
 from typing import List
 
 from backtest.html_parser import TradeCandidate
-from backtest.report_screening import validate_screening
+from backtest.report_screening import ScreeningUnavailableError, validate_screening
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,9 @@ VALID_GRADES = {"A", "B", "C", "D"}
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9./-]{0,9}$")
 
 
-def parse_candidates_json(filepath: str) -> List[TradeCandidate]:
+def parse_candidates_json(
+    filepath: str, *, expected_date: str | None = None
+) -> List[TradeCandidate]:
     """Parse a JSON candidates file into TradeCandidate list.
 
     Returns empty list on legacy read/schema errors. Explicit unavailable or
@@ -35,8 +37,17 @@ def parse_candidates_json(filepath: str) -> List[TradeCandidate]:
         with open(filepath, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError) as e:
+        if expected_date is not None:
+            raise ScreeningUnavailableError(f"Invalid candidate file: {filepath}") from e
         logger.warning("Failed to read JSON candidates file %s: %s", filepath, e)
         return []
+
+    if expected_date is not None and (
+        not isinstance(data, dict)
+        or data.get("report_date", expected_date) != expected_date
+        or ("screening" in data and "report_date" not in data)
+    ):
+        raise ScreeningUnavailableError(f"Invalid report date or object: {filepath}")
 
     if not isinstance(data, dict):
         logger.warning("JSON root is not an object: %s", filepath)
@@ -54,6 +65,8 @@ def parse_candidates_json(filepath: str) -> List[TradeCandidate]:
 
     raw_candidates = data.get("candidates")
     if not isinstance(raw_candidates, list):
+        if expected_date is not None:
+            raise ScreeningUnavailableError(f"Missing candidates: {filepath}")
         logger.warning("No 'candidates' list in %s", filepath)
         return []
 
@@ -106,5 +119,7 @@ def parse_candidates_json(filepath: str) -> List[TradeCandidate]:
             logger.debug("Skipping candidate at index %d: %s", i, e)
             continue
 
+    if expected_date is not None and len(candidates) != len(raw_candidates):
+        raise ScreeningUnavailableError(f"Invalid candidate rows: {filepath}")
     logger.info("Parsed %d candidates from JSON: %s", len(candidates), filepath)
     return candidates

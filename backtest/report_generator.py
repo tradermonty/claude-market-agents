@@ -194,9 +194,9 @@ tr:hover {{ background: var(--bg3); }}
 
 <!-- Grade Performance -->
 <div class="section">
-  <h2>Grade Performance (HTML-sourced grades only)</h2>
+  <h2>Grade Performance (Explicit HTML and JSON grades)</h2>
   <div id="grade-chart" class="chart"></div>
-  {self._grade_table_html(m.grade_metrics_html_only, "Primary (HTML grade_source)")}
+  {self._grade_table_html(m.grade_metrics_html_only, "Primary (reported grades)")}
   <br>
   <details><summary style="cursor:pointer; color:var(--text2);">Show All Grades (including inferred)</summary>
   {self._grade_table_html(m.grade_metrics, "All Grades")}

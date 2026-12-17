@@ -2,7 +2,7 @@
 """
 Earnings Trade Backtest - Main Entry Point
 
-Parses earnings trade HTML reports, fetches historical price data,
+Parses earnings trade candidate JSON or legacy HTML reports, fetches historical price data,
 simulates trades, and generates performance reports.
 
 Usage:
@@ -31,7 +31,9 @@ def parse_args():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--reports-dir", default="reports/", help="Directory with earnings trade HTML reports"
+        "--reports-dir",
+        default="reports/",
+        help="Directory with earnings trade candidate JSON or legacy HTML reports",
     )
     parser.add_argument(
         "--output-dir", default="reports/backtest/", help="Output directory for results"
@@ -110,7 +112,9 @@ def parse_args():
     )
     parser.add_argument("--fmp-api-key", default=None, help="FMP API key (overrides env/config)")
     parser.add_argument(
-        "--parse-only", action="store_true", help="Only parse HTML, skip price fetch and simulation"
+        "--parse-only",
+        action="store_true",
+        help="Only parse reports, skip price fetch and simulation",
     )
     parser.add_argument("--walk-forward", action="store_true", help="Run walk-forward validation")
     parser.add_argument("--wf-folds", type=int, default=3, help="Number of walk-forward folds")
@@ -342,9 +346,9 @@ def main():
     grade_order = {"A": 0, "B": 1, "C": 2, "D": 3}
     min_grade_idx = grade_order.get(args.min_grade, 3)
 
-    # Step 1: Parse HTML reports
+    # Step 1: Parse candidate JSON or legacy HTML reports
     logger.info("=" * 60)
-    logger.info("Step 1: Parsing HTML reports")
+    logger.info("Step 1: Parsing candidate JSON or legacy HTML reports")
     logger.info("=" * 60)
 
     parser = EarningsReportParser()

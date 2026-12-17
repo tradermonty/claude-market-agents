@@ -372,7 +372,7 @@ class TestTrailingStopExits:
                 price_fetcher=fetcher,
                 report_file=report,
                 output_dir=os.path.join(tmp_dir, "signals"),
-                trade_date="2025-10-24",
+                trade_date="2025-10-27",
                 run_id="test-exit",
             )
 

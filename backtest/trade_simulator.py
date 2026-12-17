@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 class TradeResult:
     ticker: str
     grade: str
-    grade_source: str  # "html" | "inferred"
+    grade_source: str  # "json" | "html" | "inferred"
     score: Optional[float]
     report_date: str
     entry_date: str

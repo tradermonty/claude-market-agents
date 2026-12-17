@@ -320,7 +320,9 @@ def parse_args():
         allow_abbrev=False,
     )
     parser.add_argument(
-        "--reports-dir", default="reports/", help="Directory with earnings trade HTML reports"
+        "--reports-dir",
+        default="reports/",
+        help="Directory with earnings candidate JSON and legacy HTML reports",
     )
     parser.add_argument(
         "--output-dir",
