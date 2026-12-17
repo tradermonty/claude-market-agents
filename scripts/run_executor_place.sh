@@ -58,19 +58,21 @@ echo "Using manifest: ${MANIFEST}" >> "${LOG_FILE}"
 
 # Run executor in place phase
 # --trade-date is omitted; Python resolves via datetime.now(ET)
+EXIT_STATUS=0
 .venv/bin/python -m live.executor \
     --signals-file "${SIGNALS_FILE}" \
     --state-db live/state.db \
     --manifest "${MANIFEST}" \
     --phase all \
     -v \
-    >> "${LOG_FILE}" 2>&1
-
-EXIT_STATUS=$?
+    >> "${LOG_FILE}" 2>&1 || EXIT_STATUS=$?
 
 echo "" >> "${LOG_FILE}"
 echo "Completed: $(date)" >> "${LOG_FILE}"
 echo "Exit Status: ${EXIT_STATUS}" >> "${LOG_FILE}"
 echo "=======================================" >> "${LOG_FILE}"
 
+if grep -qE 'CRITICAL|UNPROTECTED' "${LOG_FILE}"; then
+    echo "WARNING: Critical issues detected. Check log: ${LOG_FILE}" >&2
+fi
 exit ${EXIT_STATUS}

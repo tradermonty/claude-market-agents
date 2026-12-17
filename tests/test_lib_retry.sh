@@ -234,7 +234,7 @@ test_timeout_kills_descendants() {
     # We will time out the parent in 1s; if descendant cleanup works, the
     # grandchild dies before it can touch the marker.
     run_claude_with_retry --timeout 1 --retries 0 --backoff 0 --log-file "$log" \
-        -- bash -c "( sleep 8; touch '$marker' ) & wait"
+        -- bash -c "( trap '' TERM; sleep 8; touch '$marker' ) & wait"
     local rc=$?
     assert_eq "rc==124 (timeout)" 124 "$rc"
 

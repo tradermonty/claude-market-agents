@@ -239,3 +239,30 @@ def test_failed_publish_retries_without_generation_or_second_report_email(tmp_pa
     assert (tmp_path / "flags").read_text() == args
     assert (tmp_path / "pushes").read_text().count("attempt") == 2
     assert (tmp_path / "mail").read_text().count("--report-html") == 1
+
+
+def test_executor_failure_still_writes_trailer_and_warning(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        '#!/bin/sh\nif [ "$1" = "-c" ]; then echo fixture; exit 0; fi\necho CRITICAL\nexit 17\n'
+    )
+    python.chmod(0o755)
+    signals = tmp_path / "live/signals"
+    signals.mkdir(parents=True)
+    (signals / f"trade_signals_{TODAY}_fixture.json").touch()
+    for phase in ("place", "poll"):
+        runner = Path(shutil.copy(ROOT / f"scripts/run_executor_{phase}.sh", scripts))
+        result = subprocess.run(
+            ["bash", str(runner)],
+            capture_output=True,
+            text=True,
+            env={"HOME": str(tmp_path), "TODAY": TODAY, "PATH": os.environ["PATH"]},
+            timeout=10,
+        )
+        assert result.returncode == 17
+        assert "Critical issues" in result.stderr
+        log = next((tmp_path / "logs").glob(f"executor_{phase}_*.log"))
+        assert "Exit Status: 17" in log.read_text()
