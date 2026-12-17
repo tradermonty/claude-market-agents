@@ -989,7 +989,7 @@ def _generate_execution_signals(
     )
     exits: List[Dict[str, Any]] = []
     for pos in db_positions:
-        result = checker.check_position(
+        result = checker.check_before_open(
             pos["ticker"],
             pos["entry_date"],
             trade_date,
@@ -1193,7 +1193,7 @@ def _generate_shadow_signals(
     )
     shadow_exits: List[Dict[str, Any]] = []
     for pos in shadow_positions:
-        result = checker.check_position(
+        result = checker.check_before_open(
             pos["ticker"],
             pos["entry_date"],
             trade_date,

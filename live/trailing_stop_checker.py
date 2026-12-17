@@ -8,8 +8,10 @@ weekly N-week low modes.
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
+
+from holidays import financial_holidays
 
 from backtest.price_fetcher import PriceFetcherProtocol
 from backtest.weekly_bars import (
@@ -18,10 +20,21 @@ from backtest.weekly_bars import (
     compute_weekly_nweek_low,
     count_completed_weeks,
     is_trend_broken,
-    is_week_end_by_date,
 )
 
 logger = logging.getLogger(__name__)
+_NYSE = financial_holidays("XNYS")
+
+
+def _session(day: date) -> bool:
+    return day.weekday() < 5 and day not in _NYSE
+
+
+def _adjacent_session(day: date, step: int) -> date:
+    day += timedelta(days=step)
+    while not _session(day):
+        day += timedelta(days=step)
+    return day
 
 
 @dataclass
@@ -55,6 +68,23 @@ class TrailingStopChecker:
         self.trailing_transition_weeks = trailing_transition_weeks
         self.fmp_lookback_days = fmp_lookback_days
 
+    def check_before_open(
+        self,
+        ticker: str,
+        entry_date: str,
+        trade_date: str,
+        trailing_stop: str,
+        trailing_period: int,
+    ) -> TrailingStopResult:
+        """Only completed bars can generate an exit for the upcoming session."""
+        today = date.fromisoformat(trade_date)
+        last = _adjacent_session(today, -1)
+        if not _session(today) or last.isocalendar()[:2] == today.isocalendar()[:2]:
+            return TrailingStopResult(ticker, False, 0, False, False, False)
+        return self.check_position(
+            ticker, entry_date, last.isoformat(), trailing_stop, trailing_period
+        )
+
     def check_position(
         self,
         ticker: str,
@@ -80,8 +110,10 @@ class TrailingStopChecker:
         from_date = (as_of_dt - timedelta(days=self.fmp_lookback_days)).strftime("%Y-%m-%d")
         bars = self.price_fetcher.fetch_prices(ticker, from_date, as_of_date)
 
-        if not bars:
-            logger.warning("No price data for %s, cannot check trailing stop", ticker)
+        # Some data sources include the current session despite the upper bound.
+        bars = [bar for bar in bars if bar.date <= as_of_date]
+        if not bars or bars[-1].date != as_of_date:
+            logger.warning("Missing completed daily bar for %s, cannot check trailing stop", ticker)
             return TrailingStopResult(
                 ticker=ticker,
                 is_week_end=False,
@@ -92,7 +124,10 @@ class TrailingStopChecker:
             )
 
         # Check if as_of_date is the last trading day of its ISO week
-        week_end = is_week_end_by_date(bars, as_of_date, expected_end_date=as_of_date)
+        day = as_of_dt.date()
+        week_end = (
+            _session(day) and day.isocalendar()[:2] != _adjacent_session(day, 1).isocalendar()[:2]
+        )
 
         if not week_end:
             return TrailingStopResult(
