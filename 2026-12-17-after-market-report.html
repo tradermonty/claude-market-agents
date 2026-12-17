@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>U.S. Stock Market Analysis – 2026-12-17</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+    color: #fff; min-height: 100vh; padding: 30px 20px; line-height: 1.5;
+  }
+  .container { max-width: 1200px; margin: 0 auto; }
+  header { text-align: center; margin-bottom: 30px; animation: fadeIn 0.8s ease; }
+  header h1 { font-size: 2.4em; text-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+  header .date { font-size: 1.1em; opacity: 0.9; margin-top: 8px; }
+  header .tagline { margin-top: 10px; font-size: 1.2em; font-weight: 600; color: #ffd76a; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+  .full { grid-column: 1 / -1; }
+  .card {
+    background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.2);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border-radius: 20px; padding: 30px; box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+    transition: transform 0.25s ease, box-shadow 0.25s ease; animation: fadeIn 0.8s ease;
+  }
+  .card:hover { transform: translateY(-4px); box-shadow: 0 16px 40px rgba(0,0,0,0.4); }
+  .card h2 { font-size: 1.35em; margin-bottom: 18px; }
+  .etf-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .etf { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; text-align: center; }
+  .etf .sym { font-weight: 700; font-size: 1.15em; }
+  .etf .px { opacity: 0.85; font-size: 0.95em; }
+  .etf .chg { font-size: 1.35em; font-weight: 700; margin-top: 4px; }
+  .up { color: #00ff88; text-shadow: 0 0 8px rgba(0,255,136,0.4); }
+  .down { color: #ff6b6b; text-shadow: 0 0 8px rgba(255,107,107,0.4); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
+  th, td { padding: 9px 6px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.15); }
+  th { opacity: 0.75; font-weight: 600; font-size: 0.85em; text-transform: uppercase; }
+  td.num, th.num { text-align: right; }
+  tr:hover td { background: rgba(255,255,255,0.06); }
+  .note { font-size: 0.85em; opacity: 0.8; margin-top: 12px; }
+  .source { font-size: 0.8em; opacity: 0.7; margin-top: 14px; font-style: italic; }
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
+  .stat { background: rgba(255,255,255,0.1); border-radius: 14px; padding: 16px; text-align: center; }
+  .stat .val { font-size: 1.8em; font-weight: 800; }
+  .stat .lbl { font-size: 0.82em; opacity: 0.8; }
+  .afterhours-section {
+    background: linear-gradient(135deg, #ff6b6b 0%, #ffa500 100%);
+    border-left: 5px solid #ffff00;
+  }
+  .status-banner {
+    background: rgba(0,0,0,0.25); border-radius: 12px; padding: 14px 16px; margin-bottom: 18px; font-size: 0.95em;
+  }
+  .earnings-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .earnings-card {
+    background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.3);
+    position: relative; border-radius: 14px; padding: 18px;
+  }
+  .afterhours-badge {
+    position: absolute; top: -10px; right: -10px; background: #ff4444; color: #fff;
+    padding: 5px 10px; border-radius: 15px; font-size: 0.8em; font-weight: bold;
+  }
+  .bmo-badge { background: #1e3c72; }
+  .earnings-card .symbol { font-size: 1.3em; font-weight: 800; }
+  .earnings-card .cname { font-size: 0.85em; opacity: 0.9; margin-bottom: 6px; }
+  .earnings-card .big { font-size: 1.5em; font-weight: 800; }
+  .earnings-surprise { display: flex; justify-content: space-between; margin: 10px 0; font-size: 0.9em; }
+  .surprise-positive { color: #00ff88; font-weight: 700; text-shadow: 0 0 6px rgba(0,0,0,0.4); }
+  .surprise-negative { color: #8b0000; font-weight: 700; }
+  /* On the orange after-hours gradient, use darker tones for contrast */
+  .afterhours-section .surprise-positive { color: #0b4d1c; text-shadow: none; }
+  /* White small text on orange is too faint: darken card backing, drop opacity fades */
+  .afterhours-section .earnings-card { background: rgba(0,0,0,0.30); border-color: rgba(255,255,255,0.35); }
+  .afterhours-section .earnings-card .surprise-positive { color: #00ff88; }
+  .afterhours-section .earnings-card .surprise-negative { color: #ff8a8a; }
+  .afterhours-section .cname, .afterhours-section .note, .afterhours-section .source { opacity: 1; }
+  .afterhours-section .note, .afterhours-section .source, .afterhours-section table {
+    background: rgba(0,0,0,0.25); border-radius: 10px; padding: 8px 10px;
+  }
+  .ah-text { font-size: 0.88em; }
+  .afterhours-section h3 { margin: 22px 0 12px; font-size: 1.1em; }
+  .afterhours-section table th, .afterhours-section table td { border-bottom-color: rgba(255,255,255,0.3); }
+  .afterhours-section a { color: #fff; }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 0.78em; font-weight: 700; background: rgba(255,255,255,0.2); }
+  .regime { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 18px; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  ul.points { list-style: none; }
+  ul.points li { padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.12); }
+  ul.points li:last-child { border-bottom: none; }
+  footer { text-align: center; margin-top: 30px; font-size: 0.85em; opacity: 0.85; }
+  footer p { margin: 6px 0; }
+  footer a { color: #9fd3ff; }
+  .skills-line { margin-top: 14px; font-weight: 600; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+  @media (max-width: 860px) {
+    .grid, .two-col { grid-template-columns: 1fr; }
+    .etf-grid { grid-template-columns: repeat(2, 1fr); }
+    .earnings-grid, .regime { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    header h1 { font-size: 1.8em; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+<header>
+  <h1>🇺🇸 U.S. Stock Market Analysis</h1>
+  <div class="date">📅 2026-12-17 (Thu) – Final After-Market Data</div>
+  <div class="tagline">Nasdaq +4%, AI Rally Roars Back — Dow up 1,000+ points</div>
+</header>
+
+<div class="grid">
+
+  <!-- 1. Major ETFs -->
+  <div class="card full">
+    <h2>📊 Major ETF Performance</h2>
+    <div class="etf-grid">
+      <div class="etf"><div class="sym">SPY</div><div class="px">$719.05</div><div class="chg up">+3.29%</div></div>
+      <div class="etf"><div class="sym">QQQ</div><div class="px">$667.39</div><div class="chg up">+4.45%</div></div>
+      <div class="etf"><div class="sym">DIA</div><div class="px">$490.25</div><div class="chg up">+2.26%</div></div>
+      <div class="etf"><div class="sym">IWM</div><div class="px">$264.86</div><div class="chg up">+2.44%</div></div>
+      <div class="etf"><div class="sym">TLT</div><div class="px">$80.58</div><div class="chg down">-1.30%</div></div>
+      <div class="etf"><div class="sym">GLD</div><div class="px">$339.21</div><div class="chg up">+1.23%</div></div>
+    </div>
+    <p class="note">% change vs. 2026-12-16 close (Finviz, cross-checked with Alpaca daily bars).</p>
+  </div>
+
+  <!-- 2. Volume Surge -->
+  <div class="card">
+    <h2>🔥 Top Volume-Surge Tickers</h2>
+    <table>
+      <tr><th>Symbol</th><th>Name</th><th class="num">Change</th><th class="num">Volume</th></tr>
+      <tr><td><b>IA</b></td><td>Innovative Solutions &amp; Support</td><td class="num up">+29.38%</td><td class="num">1.10M</td></tr>
+      <tr><td><b>AGLT</b></td><td>Agility Robotics</td><td class="num up">+23.83%</td><td class="num">8.21M</td></tr>
+      <tr><td><b>CMPS</b></td><td>Compass Pathways ADR</td><td class="num up">+16.65%</td><td class="num">5.50M</td></tr>
+      <tr><td><b>SPTX</b></td><td>Seaport Therapeutics</td><td class="num up">+14.19%</td><td class="num">886K</td></tr>
+      <tr><td><b>KMX</b></td><td>CarMax</td><td class="num up">+13.77%</td><td class="num">7.54M</td></tr>
+    </table>
+    <p class="note">Catalysts: IA fiscal Q4 results (EPS surprise +15.89%); AGLT Barron's "case for humanoid robots"; CMPS plan to donate COMP360 to the VA post-approval; KMX fiscal Q3 beat (EPS surprise +81.00%). Also notable: MRNA +9.61% on Merck/Moderna bladder-cancer vaccine data.</p>
+  </div>
+
+  <!-- 5. Market Statistics -->
+  <div class="card">
+    <h2>📈 Market Statistics</h2>
+    <div class="stats" style="grid-template-columns: repeat(2, 1fr);">
+      <div class="stat"><div class="val">55</div><div class="lbl">Volume-surge tickers</div></div>
+      <div class="stat"><div class="val">348</div><div class="lbl">Uptrend tickers</div></div>
+      <div class="stat"><div class="val">2.1x</div><div class="lbl">Avg. relative volume</div></div>
+      <div class="stat"><div class="val up">+6.3%</div><div class="lbl">Avg. price move (surge list)</div></div>
+      <div class="stat full" style="grid-column: 1 / -1;"><div class="val">56</div><div class="lbl">Earnings releases scheduled this week (Finviz)</div></div>
+    </div>
+    <p class="note">Uptrend leaders by count: Healthcare 126, Technology 88, Industrials 39.</p>
+  </div>
+
+  <!-- 4. Post-close earnings (confirmed empty fallback) -->
+  <div class="card full afterhours-section">
+    <h2>⏰ Post-Close Earnings &amp; After-Hours</h2>
+    <div class="status-banner">
+      <b>After-hours screen: verified zero matches.</b> Finviz <code>earnings_afterhours_screener</code> (large cap+, price &gt;$30, AH change ≥ +2%, reporting today after close) returned 0 rows at 16:10 ET; the identical filter set re-run via the Finviz custom screener also returned 0. Without the AH-change filter the same screen returned MU and NKE, neither of which was up ≥2% after hours at fetch time. Zero qualifying gainers does not mean zero releases.
+    </div>
+
+    <h3>🌙 Today's after-close reporters (informational)</h3>
+    <div class="earnings-grid">
+      <div class="earnings-card">
+        <div class="afterhours-badge">After-Hours</div>
+        <div class="symbol">$MU</div>
+        <div class="cname">Micron Technology · reported 16:01 ET</div>
+        <div class="big surprise-negative">-5.20% AH</div>
+        <div class="ah-text">$815.11 at 16:11 ET vs. $859.81 regular close (+7.24% in session). Headlines: "Micron delivers a revenue beat" and "Micron's outlook beats estimates, but the stock moves lower" (MarketWatch). Early, thin AH print; figures preliminary.</div>
+      </div>
+      <div class="earnings-card">
+        <div class="afterhours-badge">Pending</div>
+        <div class="symbol">$NKE</div>
+        <div class="cname">Nike · fiscal Q2, after close</div>
+        <div class="big">$34.00</div>
+        <div class="ah-text">Not yet reported at 16:11 ET (flat vs. $34.01 close). Previews flag a "low bar, high stakes" quarter with focus on China and discounting.</div>
+      </div>
+      <div class="earnings-card">
+        <div class="afterhours-badge bmo-badge">Pre-Market</div>
+        <div class="symbol">$KMX</div>
+        <div class="cname">CarMax · fiscal Q3 FY27, before open</div>
+        <div class="big surprise-positive">+13.77%</div>
+        <div class="earnings-surprise"><span>EPS surprise: <span class="surprise-positive">+81.00%</span></span></div>
+        <div class="ah-text">Used-car unit growth from lower pricing drove the beat; CAF (financing) weakness noted.</div>
+      </div>
+      <div class="earnings-card">
+        <div class="afterhours-badge bmo-badge">Pre-Market</div>
+        <div class="symbol">$IA</div>
+        <div class="cname">Innovative Solutions &amp; Support · fiscal Q4 FY26</div>
+        <div class="big surprise-positive">+29.38%</div>
+        <div class="earnings-surprise"><span>EPS surprise: <span class="surprise-positive">+15.89%</span></span></div>
+        <div class="ah-text">Acquisition-fueled revenue beat and raised organic growth outlook; margins and leverage weaker.</div>
+      </div>
+    </div>
+
+    <h3>🗓️ This Week's Remaining Earnings Calendar</h3>
+    <table>
+      <tr><th>Date</th><th>Symbol</th><th>Company</th><th>Time</th><th class="num">Mkt Cap</th><th class="num">EPS Est.</th></tr>
+      <tr><td>Fri 12/18</td><td><b>CCL</b></td><td>Carnival Corporation &amp; plc</td><td>BMO</td><td class="num">$39.5B</td><td class="num">$0.22</td></tr>
+      <tr><td>Fri 12/18</td><td><b>DRI</b></td><td>Darden Restaurants</td><td>BMO</td><td class="num">$26.2B</td><td class="num">$2.26</td></tr>
+      <tr><td>Fri 12/18</td><td><b>WGO</b></td><td>Winnebago Industries</td><td>BMO</td><td class="num">$655M</td><td class="num">–</td></tr>
+    </table>
+    <p class="note">Times from Finviz (8:30 AM ET listed; FMP shows time not announced). WGO is from the Finviz calendar only and below the skill's market-cap cut. Friday 12/18 is also a record quarterly options expiration ("triple witching").</p>
+    <p class="source">Source: Earnings Calendar skill (FMP, CCL/DRI) · Finviz upcoming earnings screener (times, WGO)</p>
+  </div>
+
+  <!-- 6. Sector Performance -->
+  <div class="card full">
+    <h2>🏢 Sector Performance</h2>
+    <table>
+      <tr><th>#</th><th>Sector</th><th class="num">Change</th><th class="num">Market Cap</th><th class="num">Stocks</th></tr>
+      <tr><td>1</td><td>Technology</td><td class="num up">+5.40%</td><td class="num">$31.57T</td><td class="num">800</td></tr>
+      <tr><td>2</td><td>Communication Services</td><td class="num up">+3.37%</td><td class="num">$11.11T</td><td class="num">249</td></tr>
+      <tr><td>3</td><td>Energy</td><td class="num up">+2.57%</td><td class="num">$4.49T</td><td class="num">253</td></tr>
+      <tr><td>4</td><td>Industrials</td><td class="num up">+2.33%</td><td class="num">$9.20T</td><td class="num">715</td></tr>
+      <tr><td>5</td><td>Basic Materials</td><td class="num up">+2.06%</td><td class="num">$2.56T</td><td class="num">298</td></tr>
+      <tr><td>6</td><td>Consumer Cyclical</td><td class="num up">+2.05%</td><td class="num">$8.90T</td><td class="num">518</td></tr>
+    </table>
+    <p class="note">Remaining: Financial +1.96%, Utilities +1.72%, Real Estate +1.12%, Healthcare +0.93%, Consumer Defensive +0.24%. All 11 sectors closed higher.</p>
+  </div>
+
+  <!-- 4a. Sector Rotation -->
+  <div class="card full">
+    <h2>🧭 Sector Rotation (Uptrend Ratio)</h2>
+    <div class="regime">
+      <div class="stat"><div class="val">Balanced</div><div class="lbl">Risk regime · score 56 (cyclical 10.9% vs defensive 9.2%)</div></div>
+      <div class="stat"><div class="val">Recession</div><div class="lbl">Cycle phase · moderate confidence</div></div>
+      <div class="stat"><div class="val">8 / 11</div><div class="lbl">Sectors flagged oversold (none overbought)</div></div>
+    </div>
+    <div class="two-col">
+      <div>
+        <h3 style="margin-bottom:8px;">Top 3 by uptrend ratio</h3>
+        <table>
+          <tr><td>Healthcare</td><td class="num">25.6%</td><td><span class="pill">Down</span></td></tr>
+          <tr><td>Communication Services</td><td class="num">23.5%</td><td><span class="pill">Down</span></td></tr>
+          <tr><td>Technology</td><td class="num">17.8%</td><td><span class="pill">Down</span></td></tr>
+        </table>
+      </div>
+      <div>
+        <h3 style="margin-bottom:8px;">Bottom 3 by uptrend ratio</h3>
+        <table>
+          <tr><td>Financial</td><td class="num">1.5%</td><td><span class="pill">Oversold</span></td></tr>
+          <tr><td>Energy</td><td class="num">1.4%</td><td><span class="pill">Oversold</span></td></tr>
+          <tr><td>Utilities</td><td class="num">1.4%</td><td><span class="pill">Oversold · Up</span></td></tr>
+        </table>
+      </div>
+    </div>
+    <p class="note">Uptrend ratio = share of stocks in each sector that are in an uptrend. Data as of 2026-12-16 (the CSV lags about one trading day), so it does not yet reflect today's broad rally. Ten of eleven sectors still show a falling ratio; only Utilities is turning up. Cyclical/defensive divergence flag is on.</p>
+    <p class="source">Source: Sector Analyst skill · uptrend data as of 2026-12-16</p>
+  </div>
+
+  <!-- 7. Key Points -->
+  <div class="card full">
+    <h2>💡 Today's Key Points</h2>
+    <ul class="points">
+      <li><b>Broad market:</b> A tech-led rebound lifted every major index. QQQ +4.45% and SPY +3.29%; the Dow gained more than 1,000 points. Nvidia led chips higher (Yahoo Finance: up nearly 12% on a cloud business-model report).</li>
+      <li><b>Hot sectors:</b> Technology +5.40% and Communication Services +3.37% led; even the weakest sector (Consumer Defensive +0.24%) finished positive.</li>
+      <li><b>Volume surge:</b> 55 names on heavy volume, average move +6.3% at 2.1x relative volume. Leadership mixed earnings beats (IA, KMX), robotics (AGLT) and biotech catalysts (MRNA, CMPS).</li>
+      <li><b>Earnings highlights:</b> CarMax's pre-market beat drove a +13.77% session. Micron rallied +7.24% into its report on the Apple memory deal, Wolfspeed partnership and $25B New York packaging investment.</li>
+      <li><b>After-hours focus:</b> Micron slipped about 5% in early after-hours despite a revenue beat and above-consensus outlook. Nike reports after the close; Carnival and Darden report Friday morning.</li>
+      <li><b>Bonds &amp; gold:</b> TLT -1.30% as long yields rose with risk appetite; GLD +1.23%.</li>
+    </ul>
+  </div>
+
+</div>
+
+<footer>
+  <p>Data sources: Finviz Elite (market overview, volume-surge, sector performance, earnings screeners, news) · Alpaca Markets (ETF and after-hours snapshots) · FMP via Earnings Calendar skill · public uptrend-ratio CSV via Sector Analyst skill</p>
+  <p>Last refreshed: 2026-12-17 16:11 ET (13:11 PT)</p>
+  <p>Final after-market data + after-hours info. After-hours prices are thin and early; earnings figures may be preliminary. For information only, not financial advice.</p>
+  <p>References: <a href="https://finviz.com/" target="_blank" rel="noopener">Finviz home</a></p>
+  <p class="skills-line">Built with Claude trading skills: <a href="https://tradermonty.github.io/claude-trading-skills/en/skills/sector-analyst/" target="_blank" rel="noopener">Sector Analyst</a> · <a href="https://tradermonty.github.io/claude-trading-skills/en/skills/earnings-calendar/" target="_blank" rel="noopener">Earnings Calendar</a> — try them in Claude →</p>
+</footer>
+
+</div>
+</body>
+</html>
