@@ -11,6 +11,7 @@
 # bypass test (run_earnings_trade_minimal.sh) confirmed claude works fine
 # when the script is short. So this script is intentionally minimal.
 
+umask 077
 PROJECT_DIR=/Users/takueisaotome/PycharmProjects/claude-market-agents
 SCRIPT_DIR="${PROJECT_DIR}/scripts"
 LOG_DIR="${PROJECT_DIR}/logs"
@@ -30,7 +31,7 @@ fi
 # A forced regeneration supersedes the previous success, including on failure.
 rm -f "$SUCCESS_MARKER"
 
-# Source helpers (_kill_descendants, _file_mtime, _log_has_false_success).
+# Source helpers (_kill_descendants, _file_mtime).
 source "${SCRIPT_DIR}/lib_retry.sh"
 
 cd "$PROJECT_DIR" || exit 1
@@ -46,23 +47,29 @@ LAST_EXIT_CODE=1
 for ATTEMPT in 1 2 3; do
     echo "[Attempt ${ATTEMPT}/${MAX_ATTEMPTS}] Starting at $(date)" >> "$LOG_FILE"
 
-    LOG_OFFSET_BEFORE=0
-    if [ -f "$LOG_FILE" ]; then
-        LOG_OFFSET_BEFORE=$(wc -c < "$LOG_FILE" | tr -d ' ')
-    fi
     ATTEMPT_START_TIME=$(date +%s)
-    DEBUG_LOG="${LOG_DIR}/claude_debug_${TODAY}_attempt${ATTEMPT}.log"
 
     # Run the analysis inline. Delegating to the earnings-trade-analyst agent
     # stalls (2026-08-06: six consecutive attempts timed out, the sub-agent
     # still running at 780s/30 turns with no files written), the same failure
     # mode already fixed on the after-market job, so Agent is deliberately
     # absent from --allowedTools and the prompt forbids background waiting.
-    ( claude -p "Run today's earnings trade analysis. Follow the instructions in prompts/earnings-trade.md. Do the work directly in this session: call the finviz/fmp/alpaca MCP tools yourself and write all output files yourself. Do NOT delegate to the earnings-trade-analyst agent or any sub-agent, do NOT spawn background tasks or monitors, and do NOT sleep or wait for notifications - previous runs stalled that way and produced nothing. Save all output files directly in the reports/ folder (NOT in date subfolders). Required output paths (write to these exact paths): ${EXPECTED_HTML}, ${EXPECTED_JSON}, ${EXPECTED_XPOST}. Follow docs/report-screening-contract.md: record screening metadata in the candidates JSON, and write unavailable warning artifacts with candidates null on unverifiable screens. Write all three files before you finish." \
-        --allowedTools "Bash Read Write Edit Glob Grep Skill WebSearch WebFetch TodoWrite mcp__finviz__* mcp__fmp-server__* mcp__alpaca__*" \
-        --debug \
-        --debug-file "$DEBUG_LOG" \
-        >> "$LOG_FILE" 2>&1 ) &
+    # --allowedTools only grants permissions. Limit the actual built-ins too:
+    # shell pipelines can expose credentials before any log filtering runs.
+    # Drain both streams without saving raw text, even on CLI errors.
+    (
+        claude -p "Run today's earnings trade analysis for ${TODAY}. Never inspect credentials, configuration, environment or logs. If a provider fails, report only a short failure category without raw responses or URLs. Follow the instructions in prompts/earnings-trade.md. Do the work directly in this session: call the finviz/fmp/alpaca MCP tools yourself and write all output files yourself. Do NOT delegate to the earnings-trade-analyst agent or any sub-agent, do NOT spawn background tasks or monitors, and do NOT sleep or wait for notifications - previous runs stalled that way and produced nothing. Save all output files directly in the reports/ folder (NOT in date subfolders). Required output paths (write to these exact paths): ${EXPECTED_HTML}, ${EXPECTED_JSON}, ${EXPECTED_XPOST}. Follow docs/report-screening-contract.md: record screening metadata in the candidates JSON, and write unavailable warning artifacts with candidates null on unverifiable screens. Write all three files before you finish." \
+            --no-session-persistence \
+            --disable-slash-commands \
+            --permission-mode dontAsk \
+            --tools "Read,Write,Edit,WebSearch,WebFetch,TodoWrite,ToolSearch" \
+            --disallowedTools "Bash Agent Read(//**/.mcp.json) Read(//**/.env*) Read(//**/.claude.json) Read(//**/.claude/**) Read(//**/logs/**) Edit(//**/.mcp.json) Edit(//**/.env*)" \
+            --allowedTools "Read Edit(./reports/**) WebSearch WebFetch TodoWrite ToolSearch mcp__finviz__* mcp__fmp-server__* mcp__alpaca__*" \
+            2>&1 | LC_ALL=C awk '/Execution error/ { failed=1 } END { if (failed) exit 125 }'
+        status=("${PIPESTATUS[@]}")
+        if [ "${status[0]}" -ne 0 ]; then exit "${status[0]}"; fi
+        exit "${status[1]}"
+    ) &
     CMD_PID=$!
 
     ( sleep "$TIMEOUT_SECS" 2>/dev/null; touch "${LOG_DIR}/.timeout_flag.$$"; _kill_descendants "$CMD_PID" TERM; sleep 5 2>/dev/null; _kill_descendants "$CMD_PID" KILL ) &
@@ -76,11 +83,6 @@ for ATTEMPT in 1 2 3; do
     if [ -f "${LOG_DIR}/.timeout_flag.$$" ]; then
         rm -f "${LOG_DIR}/.timeout_flag.$$"
         EC=124
-    fi
-
-    if [ "$EC" -eq 0 ] && _log_has_false_success "$LOG_FILE" "$LOG_OFFSET_BEFORE"; then
-        echo "[Attempt ${ATTEMPT}/${MAX_ATTEMPTS}] DETECTED 'Execution error' in output despite exit 0" >> "$LOG_FILE"
-        EC=125
     fi
 
     # Also check on EC=124 (timeout): the claude process can hang *after*
@@ -115,7 +117,7 @@ for ATTEMPT in 1 2 3; do
     # File freshness alone cannot distinguish provider failure from zero matches.
     if [ "$EC" -eq 0 ]; then
         /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/validate_report_screening.py" \
-            "$EXPECTED_JSON" --source earnings_trading_screener --date "$TODAY" >> "$LOG_FILE" 2>&1 || EC=127
+            "$EXPECTED_JSON" --source earnings_trading_screener --date "$TODAY" >/dev/null 2>&1 || EC=127
     fi
 
     LAST_EXIT_CODE=$EC
@@ -141,7 +143,7 @@ done
 EXIT_STATUS=$LAST_EXIT_CODE
 
 if [ "$EXIT_STATUS" -eq 0 ]; then
-    "${SCRIPT_DIR}/run_publish_reports.sh" >> "$LOG_FILE" 2>&1
+    "${SCRIPT_DIR}/run_publish_reports.sh" >/dev/null 2>&1
     PUBLISH_STATUS=$?
     # Exit 3 = pushed to gh-pages, but GitHub Pages had not served the report yet
     # (typically a GitHub Pages/Actions incident). The report itself is fine, so
@@ -152,22 +154,19 @@ if [ "$EXIT_STATUS" -eq 0 ]; then
         /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
             --report-html "$EXPECTED_HTML" \
             --subject "Market Agents - Earnings Trade Report - ${TODAY}" \
-            >> "$LOG_FILE" 2>&1 || true
+            >/dev/null 2>&1 || true
         if [ "$PUBLISH_STATUS" -eq 3 ]; then
             PUBLISH_LOG="${LOG_DIR}/publish_reports_${TODAY}.log"
-            PAGES_LOG=$(tail -15 "$PUBLISH_LOG" 2>/dev/null || echo "(log unavailable)")
             /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
                 --alert-text "Earnings Trade report for ${TODAY} was pushed to gh-pages but is NOT live on GitHub Pages yet.
 The report itself generated fine and is attached to the separate report email.
 Check https://www.githubstatus.com/ and the repository Pages build log; the deploy
 usually completes on its own once GitHub recovers.
 
-${PAGES_LOG}
-
 Full log: ${LOG_FILE}
 Publish log: ${PUBLISH_LOG:-${LOG_DIR}/publish_reports_${TODAY}.log}" \
                 --subject "Market Agents - GitHub Pages ALERT - ${TODAY}" \
-                >> "$LOG_FILE" 2>&1 || true
+                >/dev/null 2>&1 || true
         fi
     else
         EXIT_STATUS=$PUBLISH_STATUS
@@ -176,16 +175,13 @@ fi
 
 # On any failure (claude failed, publish failed), send a plain-text alert.
 if [ "$EXIT_STATUS" -ne 0 ]; then
-    RECENT_LOG=$(tail -25 "$LOG_FILE" 2>/dev/null || echo "(log unavailable)")
     /opt/homebrew/bin/python3.11 "${SCRIPT_DIR}/send_report.py" \
-        --alert-text "Earnings Trade job failed on ${TODAY} (exit=${EXIT_STATUS}). Recent log tail:
-
-${RECENT_LOG}
+        --alert-text "Earnings Trade job failed on ${TODAY} (exit=${EXIT_STATUS}).
 
 Full log: ${LOG_FILE}
 Publish log: ${PUBLISH_LOG:-${LOG_DIR}/publish_reports_${TODAY}.log}" \
         --subject "Market Agents - Earnings Trade ALERT - ${TODAY}" \
-        >> "$LOG_FILE" 2>&1 || true
+        >/dev/null 2>&1 || true
 fi
 
 echo "Completed: $(date), exit=$EXIT_STATUS" >> "$LOG_FILE"
