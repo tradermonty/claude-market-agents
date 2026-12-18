@@ -515,6 +515,7 @@ class TestMigration:
         cursor = conn.execute("PRAGMA table_info(orders)")
         columns = {row[1] for row in cursor.fetchall()}
         assert "planned_stop_price" in columns
+        assert "exit_position_id" in columns
 
         # Verify add_order works with planned_stop_price
         db.add_order(

@@ -125,18 +125,30 @@ class TestPhaseA:
     def test_cancel_stop_before_sell(self, config, db, mock_alpaca):
         """Stop order is canceled before placing market sell."""
         mock_alpaca.place_order.return_value = {"id": "sell-001"}
-        mock_alpaca.get_order.return_value = {
-            "status": "filled",
-            "filled_avg_price": "150.0",
-            "filled_qty": "10",
-            "qty": "10",
-        }
+        pid = db.add_position(
+            "AAPL",
+            "2026-02-10",
+            150,
+            10,
+            10,
+            1500,
+            135,
+            "stop-old-001",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        mock_alpaca.get_positions.return_value = [{"symbol": "AAPL", "qty": "10"}]
+        mock_alpaca.get_order.side_effect = [fill("canceled", 0), fill()]
 
         signals = _make_signals(
             exits=[
                 {
                     "ticker": "AAPL",
-                    "position_id": None,
+                    "position_id": pid,
                     "qty": 10,
                     "stop_order_id": "stop-old-001",
                 }
@@ -372,6 +384,205 @@ class TestPhaseA:
         assert db.is_kill_switch_on()
 
 
+@pytest.fixture
+def exit_signal(db, mock_alpaca):
+    pid = db.add_position(
+        "ABC", "2026-02-10", 100, 10, 10, 1000, 90, "old", None, None, None, None, None, None
+    )
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10"}]
+    mock_alpaca.place_order.return_value = {"id": "exit-1"}
+    return _make_signals(
+        exits=[
+            {
+                "ticker": "ABC",
+                "qty": 10,
+                "entry_price": 100,
+                "position_id": pid,
+                "stop_order_id": "old",
+            }
+        ],
+        entries=[{"ticker": "XYZ", "qty": 10, "report_price": 100, "stop_price": 90}],
+    )
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [
+        {"status": "canceled", "filled_qty": "3"},
+        {"status": "pending_cancel", "filled_qty": "0"},
+        {"status": "canceled"},
+        {"status": "expired", "filled_qty": 0.5},
+        {"status": "canceled", "filled_qty": "0", "symbol": "OTHER"},
+        TimeoutError(),
+    ],
+)
+def test_successful_cancel_still_requires_zero_fill(
+    config, db, mock_alpaca, alert, exit_signal, prior
+):
+    mock_alpaca.get_order.side_effect = [prior]
+    with patch("live.executor.time.sleep"):
+        execute_signals(
+            config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID, skip_time_check=True
+        )
+    mock_alpaca.get_order.assert_called_once_with("old")
+    mock_alpaca.place_order.assert_not_called()
+    assert db.is_kill_switch_on()
+    assert db.get_open_positions()[0]["stop_order_id"] == "old"
+    alert.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "positions",
+    [
+        [],
+        [{"symbol": "ABC", "qty": "7"}],
+        [{"symbol": "ABC", "qty": "10.5"}],
+        [{"symbol": "ABC", "qty": "10", "side": "short"}],
+    ],
+)
+def test_zero_stop_fill_requires_matching_broker_shares(
+    config, db, mock_alpaca, alert, exit_signal, positions
+):
+    mock_alpaca.get_positions.return_value = positions
+    mock_alpaca.get_order.return_value = fill("canceled", 0)
+    with patch("live.executor.time.sleep"):
+        execute_signals(
+            config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID, skip_time_check=True
+        )
+    mock_alpaca.place_order.assert_not_called()
+    assert db.is_kill_switch_on()
+    alert.assert_called_once()
+
+
+def test_successful_cancel_can_race_full_stop_fill(config, db, mock_alpaca, exit_signal):
+    mock_alpaca.get_order.return_value = fill()
+    exit_signal["entries"] = []
+    with patch("live.executor.time.sleep"):
+        execute_signals(config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID)
+    mock_alpaca.place_order.assert_not_called()
+    assert not db.get_open_positions()
+    assert not db.is_kill_switch_on()
+
+
+@pytest.mark.parametrize(("status", "shares"), [("new", 0), ("partially_filled", 3)])
+def test_exit_timeout_halts_then_recovers_without_resubmission(
+    config, db, mock_alpaca, alert, exit_signal, status, shares
+):
+    mock_alpaca.get_order.side_effect = lambda oid: (
+        fill("canceled", 0) if oid == "old" else fill(status, shares)
+    )
+    with patch("live.executor.time.sleep"):
+        counts = execute_signals(
+            config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID, skip_time_check=True
+        )
+    assert db.is_kill_switch_on()
+    assert counts["entries_executed"] == 0
+    alert.assert_called_once()
+    mock_alpaca.place_order.assert_called_once()
+    assert db.get_pending_orders(TRADE_DATE, "exit")
+    assert db.get_open_positions()[0]["stop_order_id"] is None
+    mock_alpaca.get_order.side_effect = None
+    mock_alpaca.get_order.return_value = fill()
+    with patch("live.executor.time.sleep"):
+        execute_poll_phase(config, db, mock_alpaca, "2026-02-18", "next-day")
+        execute_poll_phase(config, db, mock_alpaca, "2026-02-18", "repeat")
+    assert not db.get_open_positions()
+    assert not db.get_pending_orders(TRADE_DATE, "exit")
+    assert db.is_kill_switch_on()
+    mock_alpaca.place_order.assert_called_once()
+
+
+@pytest.mark.parametrize("status", ["canceled", "filled"])
+def test_partial_exit_never_closes_whole_position(
+    config, db, mock_alpaca, alert, exit_signal, status
+):
+    mock_alpaca.get_order.side_effect = [fill("canceled", 0), fill(status, 3)]
+    with patch("live.executor.time.sleep"):
+        execute_signals(
+            config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID, skip_time_check=True
+        )
+    assert db.is_kill_switch_on()
+    assert len(db.get_open_positions()) == 1
+    mock_alpaca.place_order.assert_called_once()
+    alert.assert_called_once()
+
+
+def test_prior_exit_resolves_before_stale_next_day_signal(config, db, mock_alpaca, exit_signal):
+    exit_row = exit_signal["exits"][0]
+    exit_signal["entries"] = []
+    exit_row["stop_order_id"] = None
+    db.update_stop_order_id(exit_row["position_id"], None)
+    db.add_order(
+        f"{TRADE_DATE}_ABC_exit_sell",
+        "ABC",
+        "sell",
+        "exit",
+        TRADE_DATE,
+        10,
+        alpaca_order_id="earlier",
+        exit_position_id=exit_row["position_id"],
+    )
+    mock_alpaca.get_order.return_value = fill()
+    mock_alpaca.get_positions.return_value = []
+    with patch("live.executor.time.sleep"):
+        execute_signals(config, db, mock_alpaca, exit_signal, "2026-02-18", RUN_ID)
+    mock_alpaca.place_order.assert_not_called()
+    assert not db.get_open_positions()
+
+
+def test_missing_stop_does_not_bypass_broker_share_check(config, db, mock_alpaca, exit_signal):
+    row = exit_signal["exits"][0]
+    row["stop_order_id"] = None
+    db.update_stop_order_id(row["position_id"], None)
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "7"}]
+    with patch("live.executor.time.sleep"):
+        execute_signals(config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID)
+    mock_alpaca.place_order.assert_not_called()
+    assert db.is_kill_switch_on()
+
+
+def test_lost_market_sell_response_reconciled_next_poll(config, db, mock_alpaca, exit_signal):
+    mock_alpaca.get_order.return_value = fill("canceled", 0)
+    mock_alpaca.place_order.side_effect = TimeoutError("lost response")
+    execute_signals(config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID)
+    assert db.is_kill_switch_on()
+    assert db.get_pending_orders(TRADE_DATE, "exit")
+    mock_alpaca.get_order_by_client_id.return_value = dict(
+        fill(),
+        id="restored",
+        symbol="ABC",
+        side="sell",
+        client_order_id=f"{TRADE_DATE}_ABC_exit_sell",
+    )
+    execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "recovered")
+    assert not db.get_open_positions()
+    assert not db.get_pending_orders(TRADE_DATE, "exit")
+    mock_alpaca.place_order.assert_called_once()
+
+
+def test_exit_poll_does_not_close_replacement_position(config, db, mock_alpaca, exit_signal, alert):
+    pid = exit_signal["exits"][0]["position_id"]
+    db.add_order(
+        f"{TRADE_DATE}_ABC_exit_sell",
+        "ABC",
+        "sell",
+        "exit",
+        TRADE_DATE,
+        10,
+        alpaca_order_id="old-exit",
+        exit_position_id=pid,
+    )
+    db.close_position(pid, TRADE_DATE, 100.0, "manual", 0, 0)
+    new_pid = db.add_position(
+        "ABC", TRADE_DATE, 120, 10, 10, 1200, 108, "new-stop", None, None, None, None, None, None
+    )
+    mock_alpaca.get_order.return_value = fill()
+    execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "poll-again")
+    assert db.get_open_positions()[0]["position_id"] == new_pid
+    assert db.is_kill_switch_on()
+    alert.assert_called_once()
+
+
 class TestIdempotency:
     def test_idempotent_order(self, config, db, mock_alpaca):
         """Same client_order_id in DB means skip (no duplicate)."""
@@ -407,7 +618,9 @@ class TestIdempotency:
         )
 
         mock_alpaca.place_order.assert_not_called()
-        assert counts["exits_executed"] == 1
+        # An unverified pending exit cannot release a position slot.
+        assert counts["exits_executed"] == 0
+        assert db.is_kill_switch_on()
 
 
 class TestPhaseC:
@@ -961,7 +1174,7 @@ class TestSkipPoll:
 
 class TestPlacePhaseSlotCalculation:
     def test_place_phase_slot_calculation(self, opg_config, db, mock_alpaca):
-        """OPG place phase: slot calculation subtracts exits from DB count."""
+        """A confirmed sale frees one slot after DB reconciliation."""
         # Pre-create 19 open positions in DB
         for i in range(19):
             db.add_position(
@@ -987,12 +1200,8 @@ class TestPlacePhaseSlotCalculation:
             {"id": "opg-buy-001"},  # entry buy 1
             {"id": "opg-buy-002"},  # entry buy 2
         ]
-        mock_alpaca.get_order.return_value = {
-            "status": "filled",
-            "filled_avg_price": "100.0",
-            "filled_qty": "10",
-            "qty": "10",
-        }
+        mock_alpaca.get_positions.return_value = [{"symbol": "S0", "qty": "10"}]
+        mock_alpaca.get_order.side_effect = [fill("canceled", 0), fill()]
 
         signals = _make_signals(
             exits=[
@@ -1058,6 +1267,18 @@ class TestPollPhaseIdempotent:
             "filled_avg_price": "100.0",
             "filled_qty": "10",
             "qty": "10",
+        }
+
+        mock_alpaca.get_order_by_client_id.return_value = {
+            "id": "alp-stop-001",
+            "client_order_id": f"{TRADE_DATE}_AAPL_stop_sell",
+            "symbol": "AAPL",
+            "side": "sell",
+            "type": "stop",
+            "qty": "10",
+            "filled_qty": "0",
+            "status": "new",
+            "stop_price": "90.00",
         }
 
         with patch("live.executor.POLL_INTERVAL", 0):
@@ -1366,7 +1587,7 @@ class TestAlpacaIdempotentTerminalNotCounted:
     def test_alpaca_terminal_exit_not_counted(self, opg_config, db, mock_alpaca):
         """Alpaca has a canceled sell order — should NOT free a slot."""
         # Position open in DB
-        db.add_position(
+        pid = db.add_position(
             ticker="TSLA",
             entry_date=TRADE_DATE,
             entry_price=200.0,
@@ -1386,13 +1607,17 @@ class TestAlpacaIdempotentTerminalNotCounted:
             "trade_date": TRADE_DATE,
             "strategy": "nwl_p4",
             "signal_role": "execution",
-            "exits": [{"ticker": "TSLA", "reason": "trend_break", "qty": 5}],
+            "exits": [{"ticker": "TSLA", "position_id": pid, "reason": "trend_break", "qty": 5}],
             "entries": [],
         }
 
         # DB has no order, but Alpaca returns a CANCELED sell order
         mock_alpaca.get_order_by_client_id.return_value = {
             "id": "alp-sell-old",
+            "symbol": "TSLA",
+            "side": "sell",
+            "qty": "5",
+            "filled_qty": "0",
             "status": "canceled",
             "client_order_id": f"{TRADE_DATE}_TSLA_exit_sell",
         }
@@ -1409,6 +1634,8 @@ class TestAlpacaIdempotentTerminalNotCounted:
 
         # The exit was NOT actually executed (order is terminal/canceled)
         assert counts["exits_executed"] == 0
+        assert db.get_order_by_client_id(f"{TRADE_DATE}_TSLA_exit_sell")["status"] == "canceled"
+        assert db.is_kill_switch_on()
 
 
 class TestAlpacaExitFilledRecovery:
@@ -1450,6 +1677,10 @@ class TestAlpacaExitFilledRecovery:
 
         mock_alpaca.get_order_by_client_id.return_value = {
             "id": "alp-sell-filled",
+            "symbol": "TSLA",
+            "side": "sell",
+            "qty": "5",
+            "client_order_id": f"{TRADE_DATE}_TSLA_exit_sell",
             "status": "filled",
             "filled_avg_price": "195.00",
             "filled_qty": "5",
@@ -1505,6 +1736,10 @@ class TestAlpacaExitFilledRecovery:
 
         mock_alpaca.get_order_by_client_id.return_value = {
             "id": "alp-sell-filled",
+            "symbol": "TSLA",
+            "side": "sell",
+            "qty": "5",
+            "client_order_id": f"{TRADE_DATE}_TSLA_exit_sell",
             "status": "filled",
             "filled_avg_price": None,
             "filled_qty": "5",
@@ -1586,6 +1821,7 @@ def fill(status="filled", qty=10):
 
 
 def test_later_fill_protected_after_failure(db, mock_alpaca, opg_config, alert):
+    mock_alpaca.get_positions.return_value = [{"symbol": "BBB", "qty": "10", "side": "long"}]
     pending_buy(db, "AAA")
     mock_alpaca.get_order.return_value = fill()
     mock_alpaca.place_order.side_effect = [RuntimeError("stop failed"), {"id": "safe"}]
@@ -1641,6 +1877,7 @@ def test_terminal_stop_then_sell_failure(config, db, mock_alpaca, alert, status)
         company_name=None,
         gap_size=None,
     )
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10"}]
     mock_alpaca.cancel_order.side_effect = _make_http_error(422, {"code": 42210000})
     mock_alpaca.get_order.return_value = fill(status, 0)
     mock_alpaca.place_order.side_effect = RuntimeError("sell failed")
@@ -1732,3 +1969,444 @@ def test_no_second_buy_on_uncertain_submission(config, db, mock_alpaca):
     )
     mock_alpaca.place_order.assert_called_once()
     assert mock_alpaca.place_order.call_args.kwargs["time_in_force"] == "day"
+
+
+def _broker_buy(**fields):
+    return {
+        **fill(),
+        "id": "entry-abc",
+        "client_order_id": f"{TRADE_DATE}_ABC_entry_buy",
+        "symbol": "ABC",
+        "side": "buy",
+        "type": "market",
+        **fields,
+    }
+
+
+def _entry(symbol="ABC"):
+    return {"ticker": symbol, "qty": 10, "report_price": 100, "stop_price": 90}
+
+
+def test_lost_buy_response_recovers_once_and_protects_partial(config, db, mock_alpaca, alert):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "3", "side": "long"}]
+    """A timeout can hide an accepted order, including a subsequently canceled partial."""
+    broker_buy = _broker_buy(status="canceled", filled_qty="3")
+    mock_alpaca.get_order_by_client_id.side_effect = [None, broker_buy]
+    mock_alpaca.place_order.side_effect = [TimeoutError(), {"id": "stop-abc"}]
+    mock_alpaca.get_order.return_value = broker_buy
+    signals = _make_signals(entries=[_entry()])
+    with patch("live.executor.time.sleep"):
+        counts = execute_signals(config, db, mock_alpaca, signals, TRADE_DATE, RUN_ID)
+        execute_signals(config, db, mock_alpaca, signals, TRADE_DATE, "repeat")
+        execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "poll")
+    assert counts["entries_executed"] == 1
+    order = db.get_order_by_client_id(broker_buy["client_order_id"])
+    assert order["alpaca_order_id"] == "entry-abc"
+    assert order["planned_stop_price"] == 90
+    assert order["filled_qty"] == 3
+    assert db.get_open_positions()[0]["actual_shares"] == 3
+    calls = [c.kwargs for c in mock_alpaca.place_order.call_args_list]
+    assert [(c["side"], c["qty"]) for c in calls] == [("buy", 10), ("sell", 3)]
+    assert calls[1]["type"] == "stop"
+    alert.assert_not_called()
+
+
+def test_recover_broker_only_buy_before_fresh_entry_guards(config, db, mock_alpaca, alert):
+    """Even a full account or stale quote must not block protection of an existing fill."""
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}] + [
+        {"symbol": f"OTHER{i}"} for i in range(config.max_positions - 1)
+    ]
+    mock_alpaca.latest_ask.side_effect = TimeoutError()
+    mock_alpaca.get_order_by_client_id.return_value = _broker_buy()
+    mock_alpaca.get_order.return_value = _broker_buy()
+    mock_alpaca.place_order.return_value = {"id": "stop-abc"}
+    with patch("live.executor.time.sleep"):
+        execute_signals(
+            config, db, mock_alpaca, _make_signals(entries=[_entry()]), TRADE_DATE, RUN_ID
+        )
+    mock_alpaca.latest_ask.assert_not_called()
+    mock_alpaca.place_order.assert_called_once()
+    assert mock_alpaca.place_order.call_args.kwargs["type"] == "stop"
+    assert db.get_open_positions()[0]["stop_order_id"] == "stop-abc"
+    assert db.get_order_by_client_id(f"{TRADE_DATE}_ABC_entry_buy")["status"] == "filled"
+    alert.assert_not_called()
+
+
+@pytest.mark.parametrize("lookup", [None, TimeoutError(), _broker_buy(symbol="OTHER")])
+def test_unconfirmed_entry_persists_halts_then_poll_recovers(
+    opg_config, mock_alpaca, alert, tmp_path, lookup
+):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+    path = str(tmp_path / "orders.db")
+    db = StateDB(path)
+
+    persisted_plans = []
+
+    def lose_response(**kwargs):
+        # Check durability before the request leaves the process.
+        persisted_plans.append(StateDB(path).get_order_by_client_id(kwargs["client_order_id"]))
+        raise TimeoutError
+
+    mock_alpaca.get_order_by_client_id.side_effect = [None, lookup, _broker_buy()]
+    mock_alpaca.place_order.side_effect = lose_response
+    execute_signals(
+        opg_config,
+        db,
+        mock_alpaca,
+        _make_signals(entries=[_entry(), _entry("DEF")]),
+        TRADE_DATE,
+        RUN_ID,
+        skip_time_check=True,
+        skip_poll=True,
+    )
+    mock_alpaca.place_order.assert_called_once()
+    assert persisted_plans[0]["planned_stop_price"] == 90
+    assert db.is_kill_switch_on()
+    alert.assert_called_once()
+    assert len(db.get_pending_orders(TRADE_DATE)) == 1
+    assert db.get_pending_orders(TRADE_DATE)[0]["alpaca_order_id"] is None
+    # A new process with no signal file can find the fill even under the kill switch.
+    db = StateDB(path)
+    mock_alpaca.place_order.side_effect = None
+    mock_alpaca.place_order.return_value = {"id": "stop-abc"}
+    mock_alpaca.get_order.return_value = _broker_buy()
+    with patch("live.executor.time.sleep"):
+        counts = execute_poll_phase(opg_config, db, mock_alpaca, TRADE_DATE, "poll")
+        execute_poll_phase(opg_config, db, mock_alpaca, TRADE_DATE, "repeat-poll")
+    assert counts["stops_placed"] == 1
+    assert db.is_kill_switch_on()
+    assert (
+        db.get_order_by_client_id(f"{TRADE_DATE}_ABC_entry_buy")["alpaca_order_id"] == "entry-abc"
+    )
+    assert mock_alpaca.place_order.call_count == 2
+    assert mock_alpaca.place_order.call_args.kwargs["side"] == "sell"
+    assert db.get_open_positions()[0]["actual_shares"] == 10
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"client_order_id": "other"},
+        {"side": "sell"},
+        {"qty": "5"},
+        {"id": ""},
+        {"order_class": "bracket"},
+    ],
+)
+def test_refuse_unverified_broker_buy(config, db, mock_alpaca, alert, fields):
+    mock_alpaca.get_order_by_client_id.return_value = _broker_buy(**fields)
+    execute_signals(
+        config,
+        db,
+        mock_alpaca,
+        _make_signals(entries=[_entry(), _entry("DEF")]),
+        TRADE_DATE,
+        RUN_ID,
+    )
+    assert db.is_kill_switch_on()
+    alert.assert_called_once()
+    mock_alpaca.place_order.assert_not_called()
+    assert not db.get_open_positions()
+
+
+def test_retry_missing_ack_uses_original_plan_and_confirmed_fill(config, db, mock_alpaca, alert):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+    # Simulate interruption after POST, before persisting the acknowledgement.
+    db.add_order(
+        f"{TRADE_DATE}_ABC_entry_buy",
+        "ABC",
+        "buy",
+        "entry",
+        TRADE_DATE,
+        10,
+        planned_stop_price=90,
+    )
+    mock_alpaca.get_order_by_client_id.return_value = _broker_buy()
+    mock_alpaca.get_order.side_effect = TimeoutError
+    mock_alpaca.place_order.return_value = {"id": "stop-abc"}
+    edited_entry = {**_entry(), "stop_price": 100, "qty": 12}
+    with patch("live.executor.time.sleep"):
+        execute_signals(
+            config,
+            db,
+            mock_alpaca,
+            _make_signals(entries=[edited_entry]),
+            TRADE_DATE,
+            RUN_ID,
+        )
+    mock_alpaca.place_order.assert_called_once()
+    stop = mock_alpaca.place_order.call_args.kwargs
+    assert (stop["type"], stop["qty"], stop["stop_price"]) == ("stop", 10, 90)
+    alert.assert_not_called()
+
+
+def test_poll_unverified_buy_keeps_pending_and_continues_other_protection(
+    config, db, mock_alpaca, alert
+):
+    mock_alpaca.get_positions.return_value = [{"symbol": "DEF", "qty": "10", "side": "long"}]
+    db.add_order(
+        f"{TRADE_DATE}_ABC_entry_buy",
+        "ABC",
+        "buy",
+        "entry",
+        TRADE_DATE,
+        10,
+        planned_stop_price=90,
+    )
+    pending_buy(db, "DEF")
+    mock_alpaca.get_order_by_client_id.return_value = _broker_buy(filled_qty="100")
+    mock_alpaca.get_order.return_value = fill()
+    mock_alpaca.place_order.return_value = {"id": "stop-def"}
+    with patch("live.executor.time.sleep"):
+        counts = execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, RUN_ID)
+    assert db.is_kill_switch_on()
+    assert counts["still_pending"] == 1
+    alert.assert_called_once()
+    assert db.get_pending_orders(TRADE_DATE, intent="entry")[0]["alpaca_order_id"] is None
+    mock_alpaca.place_order.assert_called_once()
+    assert mock_alpaca.place_order.call_args.kwargs["symbol"] == "DEF"
+
+
+def test_place_protects_already_filled_recovered_buy(opg_config, db, mock_alpaca, alert):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+    mock_alpaca.get_order_by_client_id.side_effect = [None, _broker_buy()]
+    mock_alpaca.place_order.side_effect = [TimeoutError(), {"id": "stop-abc"}]
+    mock_alpaca.get_order.side_effect = TimeoutError
+    with patch("live.executor.time.sleep"):
+        execute_signals(
+            opg_config,
+            db,
+            mock_alpaca,
+            _make_signals(entries=[_entry()]),
+            TRADE_DATE,
+            RUN_ID,
+            skip_time_check=True,
+            skip_poll=True,
+        )
+    mock_alpaca.get_order.assert_not_called()
+    assert mock_alpaca.place_order.call_count == 2
+    assert mock_alpaca.place_order.call_args.kwargs["type"] == "stop"
+    assert db.get_open_positions()[0]["stop_order_id"] == "stop-abc"
+    assert not db.get_pending_orders(TRADE_DATE, intent="entry")
+    alert.assert_not_called()
+
+
+@pytest.mark.parametrize("remaining", [10, 0, 5])
+def test_next_day_reconciles_late_ack_only_against_open_exposure(
+    config, db, mock_alpaca, alert, remaining
+):
+    next_day = "2026-02-18"
+    mock_alpaca.get_order_by_client_id.side_effect = [None, None, None, _broker_buy()]
+    mock_alpaca.place_order.side_effect = [TimeoutError(), {"id": "stop-abc"}]
+    execute_signals(config, db, mock_alpaca, _make_signals(entries=[_entry()]), TRADE_DATE, RUN_ID)
+    counts = execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "same-day")
+    assert counts["still_pending"] == 1
+    assert db.is_kill_switch_on()
+    assert not db.get_pending_orders(next_day)
+    mock_alpaca.get_positions.return_value = (
+        [{"symbol": "ABC", "qty": str(remaining), "side": "long"}] if remaining else []
+    )
+    alert.reset_mock()
+    with patch("live.executor.time.sleep"):
+        counts = execute_poll_phase(config, db, mock_alpaca, next_day, "next-day")
+    if remaining != 10:
+        mock_alpaca.place_order.assert_called_once()
+        alert.assert_called_once()
+        assert counts["unprotected"] == 1
+        return
+    assert counts["stops_placed"] == 1
+    assert mock_alpaca.place_order.call_count == 2
+    stop_id = f"{TRADE_DATE}_ABC_stop_sell"
+    assert mock_alpaca.place_order.call_args.kwargs["client_order_id"] == stop_id
+    assert db.get_order_by_client_id(stop_id)["trade_date"] == TRADE_DATE
+    assert db.get_open_positions()[0]["entry_date"] == TRADE_DATE
+    assert db.is_kill_switch_on()
+    alert.assert_not_called()
+
+
+def test_recovered_entry_remains_pollable_until_stop_recorded(config, db, mock_alpaca, alert):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+    db.add_order(
+        f"{TRADE_DATE}_ABC_entry_buy",
+        "ABC",
+        "buy",
+        "entry",
+        TRADE_DATE,
+        10,
+        planned_stop_price=90,
+    )
+    mock_alpaca.get_order_by_client_id.side_effect = [_broker_buy(), None]
+    mock_alpaca.get_order.return_value = _broker_buy()
+    mock_alpaca.place_order.side_effect = [KeyboardInterrupt(), {"id": "stop-abc"}]
+    with patch("live.executor.time.sleep"):
+        with pytest.raises(KeyboardInterrupt):
+            execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "interruption")
+        assert len(db.get_pending_orders(TRADE_DATE, intent="entry")) == 1
+        counts = execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "restart")
+    assert counts["stops_placed"] == 1
+    assert db.get_open_positions()[0]["stop_order_id"] == "stop-abc"
+    assert not db.get_pending_orders(TRADE_DATE, intent="entry")
+    alert.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["new", "filled", "partially_filled"])
+def test_restart_checks_if_stop_post_was_accepted(config, db, mock_alpaca, alert, status):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+    pending_buy(db, "ABC")
+    mock_alpaca.get_order.return_value = _broker_buy(id="ABC")
+    mock_alpaca.place_order.side_effect = KeyboardInterrupt
+    with patch("live.executor.time.sleep"), pytest.raises(KeyboardInterrupt):
+        execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "lost-stop-response")
+    stop_id = f"{TRADE_DATE}_ABC_stop_sell"
+    mock_alpaca.get_order_by_client_id.return_value = {
+        "id": "broker-stop",
+        "client_order_id": stop_id,
+        "status": status,
+        "side": "sell",
+        "type": "stop",
+        "symbol": "ABC",
+        "qty": "10",
+        "stop_price": "90.00",
+        "filled_qty": "0" if status == "new" else "2",
+    }
+    with patch("live.executor.time.sleep"):
+        execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "resume")
+    mock_alpaca.place_order.assert_called_once()
+    if status == "new":
+        assert db.get_open_positions()[0]["stop_order_id"] == "broker-stop"
+        alert.assert_not_called()
+    else:
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+
+
+def test_prior_buy_with_late_broker_id_still_polled(config, db, mock_alpaca, alert):
+    mock_alpaca.get_order_by_client_id.side_effect = [
+        None,
+        None,
+        _broker_buy(status="new", filled_qty="0"),
+    ]
+    mock_alpaca.place_order.side_effect = [TimeoutError(), {"id": "stop-abc"}]
+    execute_signals(config, db, mock_alpaca, _make_signals(entries=[_entry()]), TRADE_DATE, RUN_ID)
+    with patch("live.executor.time.sleep"):
+        first = execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "ack", poll_timeout=1)
+        assert first["still_pending"] == 1
+        assert db.get_pending_orders(TRADE_DATE)[0]["alpaca_order_id"] == "entry-abc"
+        mock_alpaca.get_order.return_value = _broker_buy()
+        mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+        counts = execute_poll_phase(config, db, mock_alpaca, "2026-02-18", "next")
+        assert counts["stops_placed"] == 1
+        assert mock_alpaca.place_order.call_count == 2
+        assert (
+            mock_alpaca.place_order.call_args.kwargs["client_order_id"]
+            == f"{TRADE_DATE}_ABC_stop_sell"
+        )
+
+
+@pytest.mark.parametrize("status", ["new", "expired", "filled", "mismatch"])
+def test_restart_rechecks_persisted_stop(config, db, mock_alpaca, alert, status):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+    pending_buy(db, "ABC")
+    row = db.get_pending_orders(TRADE_DATE)[0]
+    db.update_order_status(row["order_id"], "protection_pending", filled_qty=10)
+    stop_id = f"{TRADE_DATE}_ABC_stop_sell"
+    db.add_order(stop_id, "ABC", "sell", "stop", TRADE_DATE, 10, alpaca_order_id="saved-stop")
+    mock_alpaca.get_order.return_value = _broker_buy(id="ABC")
+    mock_alpaca.get_order_by_client_id.return_value = {
+        "id": "other-stop" if status == "mismatch" else "saved-stop",
+        "client_order_id": stop_id,
+        "status": "new" if status == "mismatch" else status,
+        "side": "sell",
+        "type": "stop",
+        "symbol": "ABC",
+        "qty": "10",
+        "stop_price": "90.00",
+        "filled_qty": "10" if status == "filled" else "0",
+    }
+    with patch("live.executor.time.sleep"):
+        result = execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "restart")
+    mock_alpaca.place_order.assert_not_called()
+    if status == "new":
+        assert result["stops_placed"] == 1
+        assert db.get_open_positions()[0]["stop_order_id"] == "saved-stop"
+        alert.assert_not_called()
+    else:
+        assert result["unprotected"] == 1
+        assert db.is_kill_switch_on()
+        assert db.get_pending_orders(TRADE_DATE, "entry")
+        alert.assert_called_once()
+
+
+def test_rollover_cannot_protect_same_balance_twice(config, db, mock_alpaca, alert):
+    for day in ("2026-02-16", TRADE_DATE):
+        db.add_order(
+            f"{day}_ABC_entry_buy",
+            "ABC",
+            "buy",
+            "entry",
+            day,
+            10,
+            alpaca_order_id=day,
+            planned_stop_price=90,
+        )
+    pending_buy(db, "DEF")
+    mock_alpaca.get_positions.return_value = [
+        {"symbol": s, "qty": "10", "side": "long"} for s in ("ABC", "DEF")
+    ]
+    mock_alpaca.get_order.return_value = fill()
+    mock_alpaca.place_order.return_value = {"id": "stop-def"}
+    with patch("live.executor.time.sleep"):
+        result = execute_poll_phase(config, db, mock_alpaca, "2026-02-18", "next")
+    assert db.is_kill_switch_on()
+    assert result["unprotected"] == 2
+    mock_alpaca.place_order.assert_called_once()
+    assert mock_alpaca.place_order.call_args.kwargs["symbol"] == "DEF"
+    assert [p["ticker"] for p in db.get_open_positions()] == ["DEF"]
+
+
+@pytest.mark.parametrize("observed", [None, "0", "3", "11", "5.5"])
+@pytest.mark.parametrize("restart", [True, False])
+def test_cannot_lose_partial_buy_at_cancellation(config, db, mock_alpaca, alert, observed, restart):
+    pending_buy(db, "ABC")
+    row = db.get_pending_orders(TRADE_DATE)[0]
+    terminal = {"status": "canceled", "filled_avg_price": "100.00"}
+    if observed is not None:
+        terminal["filled_qty"] = observed
+    if restart:
+        db.update_order_status(row["order_id"], "partially_filled", filled_qty=5)
+        mock_alpaca.get_order.return_value = terminal
+    else:
+        mock_alpaca.get_order.side_effect = [fill("partially_filled", 5), terminal]
+    with patch("live.executor.time.sleep"):
+        execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "check", poll_timeout=10)
+    mock_alpaca.place_order.assert_not_called()
+    assert db.is_kill_switch_on()
+    assert db.get_pending_orders(TRADE_DATE, "entry")[0]["filled_qty"] == 5
+    alert.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["recovered", "resume", "halted"])
+def test_same_day_recovery_refuses_to_oversell_reduced_holding(
+    config, db, mock_alpaca, alert, mode
+):
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "5", "side": "long"}]
+    with patch("live.executor.time.sleep"):
+        if mode == "recovered":
+            mock_alpaca.get_order_by_client_id.return_value = _broker_buy()
+            execute_signals(
+                config, db, mock_alpaca, _make_signals(entries=[_entry()]), TRADE_DATE, RUN_ID
+            )
+        else:
+            pending_buy(db, "ABC")
+            if mode == "resume":
+                row = db.get_pending_orders(TRADE_DATE)[0]
+                db.update_order_status(row["order_id"], "protection_pending", filled_qty=10)
+            else:
+                db.set_kill_switch(True)
+            mock_alpaca.get_order.return_value = _broker_buy(id="ABC")
+            execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "resume")
+    mock_alpaca.place_order.assert_not_called()
+    assert db.get_pending_orders(TRADE_DATE, "entry")
+    assert not db.get_open_positions()
+    assert db.is_kill_switch_on()
+    alert.assert_called_once()
