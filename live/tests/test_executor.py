@@ -2410,3 +2410,89 @@ def test_same_day_recovery_refuses_to_oversell_reduced_holding(
     assert not db.get_open_positions()
     assert db.is_kill_switch_on()
     alert.assert_called_once()
+
+
+@pytest.mark.parametrize("broker_id", [None, "old-buy"])
+def test_unresolved_prior_buy_blocks_fresh_client_id(config, db, mock_alpaca, alert, broker_id):
+    """A crash can leave no holdings visible and the kill switch still off."""
+    prior = "2026-02-16_ABC_entry_buy"
+    db.add_order(
+        prior,
+        "ABC",
+        "buy",
+        "entry",
+        "2026-02-16",
+        10,
+        alpaca_order_id=broker_id,
+        planned_stop_price=90,
+    )
+    counts = execute_signals(
+        config,
+        db,
+        mock_alpaca,
+        _make_signals(entries=[_entry()]),
+        TRADE_DATE,
+        RUN_ID,
+        skip_poll=True,
+    )
+    mock_alpaca.place_order.assert_not_called()
+    assert counts["skipped"] == 1
+    assert db.is_kill_switch_on()
+    alert.assert_called_once()
+    assert db.get_order_by_client_id(f"{TRADE_DATE}_ABC_entry_buy") is None
+    assert db.get_order_by_client_id(prior)["alpaca_order_id"] == broker_id
+
+    # The old order can still be reconciled and protected under the halt.
+    recovered = _broker_buy(id="old-buy", client_order_id=prior)
+    mock_alpaca.get_order_by_client_id.return_value = recovered
+    mock_alpaca.get_order.return_value = recovered
+    mock_alpaca.get_positions.return_value = [{"symbol": "ABC", "qty": "10", "side": "long"}]
+    mock_alpaca.place_order.return_value = {"id": "old-stop"}
+    with patch("live.executor.time.sleep"):
+        polled = execute_poll_phase(config, db, mock_alpaca, TRADE_DATE, "recover")
+    assert polled["stops_placed"] == 1
+    mock_alpaca.place_order.assert_called_once()
+    assert mock_alpaca.place_order.call_args.kwargs["client_order_id"] == "2026-02-16_ABC_stop_sell"
+
+
+def test_pending_rotation_candidate_keeps_old_stop(config, db, mock_alpaca, exit_signal, alert):
+    db.add_order(
+        "2026-02-16_XYZ_entry_buy", "XYZ", "buy", "entry", "2026-02-16", 10, planned_stop_price=90
+    )
+    exit_signal["exits"][0]["reason"] = "rotated_out"
+    mock_alpaca.get_order.return_value = fill("canceled", 0)
+    with patch("live.executor.time.sleep"):
+        execute_signals(config, db, mock_alpaca, exit_signal, TRADE_DATE, RUN_ID, skip_poll=True)
+    mock_alpaca.cancel_order.assert_not_called()
+    mock_alpaca.place_order.assert_not_called()
+    assert db.get_open_positions()[0]["stop_order_id"] == "old"
+    alert.assert_called_once()
+
+
+def test_resolved_prior_buy_allows_new_entry(config, db, mock_alpaca, alert):
+    old = db.add_order(
+        "2026-02-16_ABC_entry_buy",
+        "ABC",
+        "buy",
+        "entry",
+        "2026-02-16",
+        10,
+        alpaca_order_id="old-buy",
+        planned_stop_price=90,
+    )
+    db.update_order_status(old, "canceled", filled_qty=0)
+    mock_alpaca.place_order.return_value = {"id": "new-buy"}
+    execute_signals(
+        config,
+        db,
+        mock_alpaca,
+        _make_signals(entries=[_entry()]),
+        TRADE_DATE,
+        RUN_ID,
+        skip_poll=True,
+    )
+    mock_alpaca.place_order.assert_called_once()
+    assert (
+        mock_alpaca.place_order.call_args.kwargs["client_order_id"] == f"{TRADE_DATE}_ABC_entry_buy"
+    )
+    alert.assert_not_called()

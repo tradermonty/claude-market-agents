@@ -255,9 +255,13 @@ def _prior_buy(
 
     # Earlier versions could submit without persisting the intent.
     broker = client.get_order_by_client_id(client_id)
-    if broker is None:
-        return None, None
     ticker = entry["ticker"]
+    if broker is None:
+        # A new date produces a new client ID. An interrupted earlier buy
+        # can still be working even if the position snapshot is empty.
+        if db.get_pending_entry_by_ticker(ticker) is not None:
+            raise ValueError("Reconcile the outstanding buy before placing another")
+        return None, None
     qty = entry.get("qty", entry.get("shares", 0))
     order = _verified_buy(broker, client_id, ticker, qty)
     stop = float(entry["stop_price"])
@@ -726,7 +730,9 @@ def execute_signals(
             not dry_run
             and ex.get("reason") == "rotated_out"
             and (
-                not entries or not _entry_safe(client, config, entries[0], entries[0].get("qty", 0))
+                not entries
+                or state_db.get_pending_entry_by_ticker(entries[0]["ticker"]) is not None
+                or not _entry_safe(client, config, entries[0], entries[0].get("qty", 0))
             )
         ):
             counts["skipped"] += 1
