@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS orders (
     remaining_qty INTEGER,
     reject_reason TEXT,
     planned_stop_price REAL,
+    exit_position_id INTEGER,
     run_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -173,6 +174,10 @@ class StateDB:
                 conn.execute("ALTER TABLE orders ADD COLUMN planned_stop_price REAL")
                 conn.commit()
                 logger.info("Migrated orders table: added planned_stop_price column")
+
+            if "exit_position_id" not in columns:
+                conn.execute("ALTER TABLE orders ADD COLUMN exit_position_id INTEGER")
+                conn.commit()
 
             # Add unique index for open positions. Best-effort: SQLite versions
             # without partial-index support (or where the index already exists)
@@ -371,6 +376,7 @@ class StateDB:
         run_id: Optional[str] = None,
         alpaca_order_id: Optional[str] = None,
         planned_stop_price: Optional[float] = None,
+        exit_position_id: Optional[int] = None,
     ) -> int:
         """Insert a new order record. Returns order_id."""
         with self._connect() as conn:
@@ -378,8 +384,8 @@ class StateDB:
                 """
                 INSERT INTO orders (
                     client_order_id, alpaca_order_id, ticker, side, intent,
-                    trade_date, qty, run_id, planned_stop_price
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trade_date, qty, run_id, planned_stop_price, exit_position_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     client_order_id,
@@ -391,6 +397,7 @@ class StateDB:
                     qty,
                     run_id,
                     planned_stop_price,
+                    exit_position_id,
                 ),
             )
             conn.commit()
@@ -422,6 +429,62 @@ class StateDB:
             )
             conn.commit()
 
+    def bind_broker_order(self, order_id: int, alpaca_order_id: str) -> None:
+        """Attach the acknowledgement to a durable order without rebinding its ID."""
+        if not isinstance(alpaca_order_id, str) or not alpaca_order_id.strip():
+            raise ValueError("Missing broker order ID")
+        with self._connect() as conn, conn:
+            cursor = conn.execute(
+                """
+                UPDATE orders SET alpaca_order_id = ?, updated_at = datetime('now')
+                WHERE order_id = ? AND (alpaca_order_id IS NULL OR alpaca_order_id = ?)
+                """,
+                (alpaca_order_id, order_id, alpaca_order_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError(f"Cannot bind broker order {order_id}")
+
+    def record_exit_fill(self, order_id: int, price: float, shares: int, reason: str) -> None:
+        """Commit the fill and its original position together, including on restart."""
+        with self._connect() as conn, conn:
+            order = conn.execute(
+                "SELECT * FROM orders WHERE order_id = ? AND intent = 'exit' AND side = 'sell'",
+                (order_id,),
+            ).fetchone()
+            if order is None or shares != order["qty"] or shares <= 0:
+                raise ValueError("Exit quantity mismatch")
+            if order["status"] == "filled":
+                return
+            updated = conn.execute(
+                """
+                UPDATE positions
+                SET exit_date = ?, exit_price = ?, exit_reason = ?,
+                    pnl = (? - entry_price) * actual_shares,
+                    return_pct = (? / entry_price - 1) * 100, updated_at = datetime('now')
+                WHERE position_id = ? AND ticker = ? AND actual_shares = ?
+                  AND entry_price > 0 AND exit_date IS NULL
+                """,
+                (
+                    order["trade_date"],
+                    price,
+                    reason,
+                    price,
+                    price,
+                    order["exit_position_id"],
+                    order["ticker"],
+                    shares,
+                ),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("Exit does not match the original open position")
+            conn.execute(
+                """
+                UPDATE orders SET status = 'filled', fill_price = ?, filled_qty = ?,
+                    remaining_qty = 0, updated_at = datetime('now') WHERE order_id = ?
+                """,
+                (price, shares, order_id),
+            )
+
     def get_order_by_client_id(self, client_order_id: str) -> Optional[Dict[str, Any]]:
         """Look up an order by client_order_id."""
         with self._connect() as conn:
@@ -451,16 +514,23 @@ class StateDB:
         trade_date: str,
         intent: Optional[str] = None,
         side: Optional[str] = None,
+        *,
+        include_prior_exits: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Return non-terminal orders for a given trade_date.
+        """Return non-terminal orders for a date, optionally including older market exits.
 
         Terminal statuses (filled, canceled, expired, rejected,
         done_for_day, suspended) are excluded.
         """
-        query = "SELECT * FROM orders WHERE trade_date = ? AND status NOT IN ({})".format(  # nosec B608  # parameterized: generates ? placeholders from constant
+        query = "SELECT * FROM orders WHERE status NOT IN ({})".format(  # nosec B608 - constant placeholders
             ", ".join("?" for _ in TERMINAL_STATUSES)
         )
-        params: list = [trade_date, *TERMINAL_STATUSES]
+        params: list = [*TERMINAL_STATUSES, trade_date]
+        query += " AND (trade_date = ?"
+        if include_prior_exits:
+            query += " OR (trade_date < ? AND intent = 'exit' AND side = 'sell')"
+            params.append(trade_date)
+        query += ")"
         if intent:
             query += " AND intent = ?"
             params.append(intent)
