@@ -26,14 +26,13 @@ MANIFEST="${MANIFEST:-reports/backtest/run_manifest.json}"
 # Run executor in poll phase
 # --trade-date is omitted; Python resolves via datetime.now(ET)
 # Idempotent: safe to run multiple times
+EXIT_STATUS=0
 .venv/bin/python -m live.executor \
     --state-db live/state.db \
     --manifest "${MANIFEST}" \
     --phase poll \
     -v \
-    >> "${LOG_FILE}" 2>&1
-
-EXIT_STATUS=$?
+    >> "${LOG_FILE}" 2>&1 || EXIT_STATUS=$?
 
 echo "" >> "${LOG_FILE}"
 echo "Completed: $(date)" >> "${LOG_FILE}"

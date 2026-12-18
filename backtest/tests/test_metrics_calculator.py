@@ -460,3 +460,17 @@ class TestConstantInputCorrelation:
         ]
         metrics = calc.calculate(trades, [])
         assert metrics.score_return_correlation != 0.0
+
+
+def test_reported_grades_include_json_but_exclude_inferred(calc):
+    trades = [
+        make_trade(grade=grade, grade_source="json", return_pct=pct)
+        for grade, pct in zip("ABCD", [4.0, 3.0, -1.0, -2.0], strict=True)
+    ]
+    trades.append(make_trade(grade_source="inferred", return_pct=100))
+    metrics = calc.calculate(trades, [])
+    assert sum(g.count for g in metrics.grade_metrics_html_only) == 4
+    assert metrics.ab_vs_cd_test is not None
+    assert metrics.ab_vs_cd_test.group_a_mean - metrics.ab_vs_cd_test.group_b_mean == pytest.approx(
+        5.0
+    )

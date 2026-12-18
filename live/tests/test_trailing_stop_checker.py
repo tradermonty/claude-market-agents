@@ -184,15 +184,8 @@ class TestTrailingStopCheckerEdgeCases:
         fetcher = FakePriceFetcher({"TEST": bars})
         checker = TrailingStopChecker(fetcher, fmp_lookback_days=30)
 
-        # Wednesday (day 3 of week 2) — fetcher gets bars up to 2025-10-15
-        # but FakePriceFetcher filters by to_date=as_of_date, so bars after 10/15
-        # are excluded, making 10/15 the last bar (= week end).
-        # Instead, test a Tuesday where bars exist for the rest of the week.
-        # Actually, as_of_date IS the to_date for fetch, so this is expected.
-        # Test should verify that should_exit is false even if is_week_end is true.
         result = checker.check_position("TEST", "2025-10-06", "2025-10-15", "weekly_ema", 3)
-        # is_week_end may be true (last bar in fetched range), but should_exit is false
-        # because EMA warmup needs 3 bars and we only have ~2 weekly bars
+        assert not result.is_week_end
         assert not result.should_exit
 
     def test_invalid_trailing_stop_mode(self):
@@ -226,3 +219,48 @@ class TestTrailingStopCheckerEdgeCases:
         assert result.indicator_value is not None
         assert result.last_close is not None
         assert result.last_close > 0
+
+
+def test_premarket_uses_completed_week_even_if_provider_returns_partial_bar():
+    from unittest.mock import Mock
+
+    fetcher = Mock()
+    fetcher.fetch_prices.return_value = [
+        *_build_weekly_bars(
+            [
+                ("2025-09-22", 110),
+                ("2025-09-29", 115),
+                ("2025-10-06", 120),
+                ("2025-10-13", 125),
+                ("2025-10-20", 80),
+            ]
+        ),
+        make_bar("2025-10-27", 130, 135, 120, 130),
+    ]
+    checker = TrailingStopChecker(fetcher)
+    for mode in ("weekly_ema", "weekly_nweek_low"):
+        result = checker.check_before_open("TEST", "2025-09-29", "2025-10-27", mode, 3)
+        assert result.should_exit
+        assert result.last_close == 80
+        assert fetcher.fetch_prices.call_args.args[-1] == "2025-10-24"
+    assert not checker.check_before_open(
+        "TEST", "2025-09-29", "2025-10-28", "weekly_ema", 3
+    ).is_week_end
+
+
+def test_premarket_requires_exact_prior_session_in_short_weeks():
+    # Good Friday, Monday holiday, year boundary.
+    for last, trade in [
+        ("2026-04-02", "2026-04-06"),
+        ("2026-02-13", "2026-02-17"),
+        ("2021-12-31", "2022-01-03"),
+    ]:
+        bars = [make_bar(last, 100, 102, 99, 101)]
+        checker = TrailingStopChecker(FakePriceFetcher({"TEST": bars}))
+        assert checker.check_before_open("TEST", "2021-01-01", trade, "weekly_ema", 3).is_week_end
+    stale = TrailingStopChecker(
+        FakePriceFetcher({"TEST": [make_bar("2026-04-01", 100, 102, 99, 101)]})
+    )
+    assert not stale.check_before_open(
+        "TEST", "2025-01-01", "2026-04-06", "weekly_ema", 3
+    ).is_week_end

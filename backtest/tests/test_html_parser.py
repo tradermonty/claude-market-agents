@@ -874,3 +874,46 @@ class TestH3ScoreOutsideBreakdown:
         candidates = parser.parse_single_report(str(f))
         assert len(candidates) == 1
         assert candidates[0].score == 88.0
+
+
+def test_batch_prefers_json_and_warns_on_unrecognized_html(parser, tmp_path, caplog):
+    import json
+
+    row = {"ticker": "AEHR", "score": 80, "price": 100, "gap_size": -0.1, "grade": "A"}
+    for day in ("2026-04-06", "2026-04-07", "2026-04-08"):
+        (tmp_path / f"earnings_trade_candidates_{day}.json").write_text(
+            json.dumps({"report_date": day, "candidates": [row]})
+        )
+    (tmp_path / "earnings_trade_analysis_2026-04-06.html").write_text(
+        '<div class="card">AEHR</div>'
+    )
+    (tmp_path / "earnings_trade_analysis_2026-04-07.html").write_text(
+        (FIXTURES / "format_a_sept.html").read_text()
+    )
+    (tmp_path / "earnings_trade_analysis_2026-04-09.html").write_text(
+        (FIXTURES / "format_b_oct.html").read_text()
+    )
+    rows = parser.parse_all_reports(str(tmp_path))
+    assert [c.ticker for c in rows] == ["AEHR", "AEHR", "AEHR", "FBK"]
+    assert all((c.score, c.price, c.gap_size) == (80, 100, -0.1) for c in rows[:3])
+    assert "HTML yielded no candidates" in caplog.text
+
+
+def test_legacy_split_heading_partial_score_negative_gap(parser, tmp_path):
+    path = tmp_path / "earnings_trade_analysis_2026-02-24.html"
+    path.write_text("""<div class="stock-card grade-a"><h2>AEHR<span>A-Grade</span></h2>
+        <div class="score-value">2/3</div><div class="score-value">80/100</div>
+        <span class="tech-badge">Gap -0.1%</span></div>""")
+    (row,) = parser.parse_all_reports(str(tmp_path))
+    assert (row.ticker, row.score, row.gap_size) == ("AEHR", 80, -0.1)
+
+
+@pytest.mark.parametrize(
+    "body", ['{"report_date":42,"candidates":[]}', '{"candidates":[{}]}', '{"candidates":null}']
+)
+def test_bad_legacy_json_never_becomes_empty_day(parser, tmp_path, body):
+    from backtest.report_screening import ScreeningUnavailableError
+
+    (tmp_path / "earnings_trade_candidates_2026-02-24.json").write_text(body)
+    with pytest.raises(ScreeningUnavailableError):
+        parser.parse_all_reports(str(tmp_path))
