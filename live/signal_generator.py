@@ -540,12 +540,21 @@ def _recover_untracked_positions(
         )
 
         # C1 + C2: Unprotected position → kill switch
-        if planned_stop and not stop_order_id:
+        if not stop_order_id:
             logger.critical(
                 "Recovery %s: UNPROTECTED — stop not confirmed. ACTIVATING KILL SWITCH",
                 ticker,
             )
-            state_db.set_kill_switch(True)
+            from live.executor import halt_and_alert
+
+            halt_and_alert(
+                state_db,
+                ticker,
+                RuntimeError("Recovery could not verify protection"),
+                filled_qty,
+                fill_price,
+                pending_order["qty"],
+            )
 
         recovered += 1
         logger.info(
@@ -1072,6 +1081,7 @@ def _generate_execution_signals(
                                 "grade": best_candidate.grade,
                                 "report_date": best_candidate.report_date,
                                 "company_name": best_candidate.company_name,
+                                "report_price": price,
                                 "stop_price": stop_price,
                             }
                         )
@@ -1117,6 +1127,7 @@ def _generate_execution_signals(
                 "grade": c.grade,
                 "report_date": c.report_date,
                 "company_name": c.company_name,
+                "report_price": price,
                 "stop_price": stop_price,
             }
         )
@@ -1264,6 +1275,7 @@ def _generate_shadow_signals(
                                 "grade": best_candidate.grade,
                                 "report_date": best_candidate.report_date,
                                 "company_name": best_candidate.company_name,
+                                "report_price": price,
                                 "stop_price": stop_price,
                             }
                         )
@@ -1302,6 +1314,7 @@ def _generate_shadow_signals(
                 "grade": c.grade,
                 "report_date": c.report_date,
                 "company_name": c.company_name,
+                "report_price": price,
                 "stop_price": stop_price,
             }
         )

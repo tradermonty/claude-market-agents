@@ -43,6 +43,30 @@ class AlpacaClient:
             return {}
         return resp.json()
 
+    def latest_ask(self, symbol: str) -> float:
+        """Use the most recent IEX ask. Reject stale and missing prices."""
+        from datetime import datetime, timezone
+        from urllib.parse import quote
+
+        response = self.session.get(
+            f"https://data.alpaca.markets/v2/stocks/{quote(symbol, safe='')}/quotes/latest",
+            params={"feed": "iex"},
+            timeout=5,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if data["symbol"] != symbol:
+            raise ValueError("Quote symbol mismatch")
+        tick = data["quote"]
+        timestamp = datetime.fromisoformat(tick["t"].split(".")[0].removesuffix("Z") + "+00:00")
+        if (
+            not tick["t"].endswith("Z")
+            or not 0 <= (datetime.now(timezone.utc) - timestamp).total_seconds() <= 300
+        ):
+            raise ValueError("Invalid quote timestamp")
+        return float(tick["ap"])
+
     def get_account(self) -> dict:
         """Get account information including buying power."""
         return cast(dict, self._request("GET", "/v2/account"))

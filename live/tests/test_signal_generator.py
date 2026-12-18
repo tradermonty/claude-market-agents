@@ -451,6 +451,7 @@ class TestRotation:
         entry_tickers = [e["ticker"] for e in ema["entries"]]
         assert "WEAK" in exit_tickers
         assert "BETTER" in entry_tickers
+        assert ema["entries"][0]["report_price"] == 80.0
         # Check rotation reason
         weak_exit = next(e for e in ema["exits"] if e["ticker"] == "WEAK")
         assert weak_exit["reason"] == "rotated_out"
@@ -863,6 +864,7 @@ class TestEntryQualityFilter:
         entries = [e for e in ema["entries"] if e["ticker"] == "EXACT"]
         assert len(entries) == 1
         assert entries[0]["qty"] > 0
+        assert entries[0]["report_price"] > 0
         filter_reasons = {s["reason"] for s in ema["skipped"] if s["ticker"] == "EXACT"}
         assert not any("low_price" in r or "high_gap_score" in r for r in filter_reasons)
 
@@ -2391,7 +2393,7 @@ class TestRecoverUntrackedPositions:
 
     # -- C1: stop placement failure → kill switch + position recorded ----------
 
-    def test_recover_stop_failure_activates_kill_switch(self, db):
+    def test_recover_stop_failure_activates_kill_switch(self, db, alert):
         """place_order raises for stop → kill switch ON, position still recorded."""
         db.add_order(
             client_order_id="2026-02-23_LINC_entry_buy",
@@ -2423,6 +2425,7 @@ class TestRecoverUntrackedPositions:
         assert len(result) == 1
         assert result[0]["ticker"] == "LINC"
         # Kill switch must be ON
+        alert.assert_called_once()
         assert db.is_kill_switch_on() is True
 
     # -- C2: Step 3 Alpaca lookup fails → skip new stop, kill switch ----------
@@ -2679,10 +2682,10 @@ class TestRecoverUntrackedPositions:
         order = db.get_order_by_client_id("2026-02-23_LINC_entry_buy")
         assert order["status"] == "pending"
 
-    # -- M4: planned_stop=None → CRITICAL log, no kill switch -----------------
+    # -- M4: planned_stop=None → CRITICAL log and kill switch -----------------
 
-    def test_recover_null_planned_stop_logs_critical(self, db):
-        """planned_stop=None → CRITICAL log, kill switch OFF, position recorded."""
+    def test_recover_null_planned_stop_logs_critical(self, db, alert):
+        """planned_stop=None → CRITICAL log, kill switch ON, position recorded."""
         db.add_order(
             client_order_id="2026-02-23_LINC_entry_buy",
             ticker="LINC",
@@ -2714,8 +2717,8 @@ class TestRecoverUntrackedPositions:
         assert result[0]["ticker"] == "LINC"
         # No stop should be placed
         mock_client.place_order.assert_not_called()
-        # Kill switch should remain OFF (design-level issue, not failure)
-        assert db.is_kill_switch_on() is False
+        alert.assert_called_once()
+        assert db.is_kill_switch_on() is True
         # CRITICAL log emitted
         critical_calls = [c for c in mock_logger.critical.call_args_list if "UNPROTECTED" in str(c)]
         assert len(critical_calls) >= 1
