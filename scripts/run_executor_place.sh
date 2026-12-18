@@ -1,7 +1,7 @@
 #!/bin/bash
 # Executor Place Phase - launchd Script
 # Schedule: Weekdays 06:30 PT via launchd
-# Places exit sells + DAY bracket buy orders, polls for fills.
+# Places exit sells + DAY buy orders, polls for fills and places GTC stops.
 # To revert to OPG: change --phase all → --phase place
 
 set -euo pipefail

@@ -180,3 +180,16 @@ def test_vix20_manifest_can_be_selected_explicitly(manifest_path: str) -> None:
     assert config.vix_filter is True
     assert config.vix_threshold == 20.0
     config.verify_against_manifest(manifest_path)
+
+
+@pytest.mark.parametrize("field", ["min_score", "max_score", "min_gap", "max_gap"])
+def test_manifest_entry_bounds_are_verified(tmp_path, field):
+    data = json.loads((MANIFEST_FIXTURES / "canonical.json").read_text())
+    data["config"][field] = 7
+    path = tmp_path / "bounded.json"
+    path.write_text(json.dumps(data))
+    config = LiveConfig.from_manifest(str(path))
+    assert getattr(config, field) == 7
+    config.verify_against_manifest(str(path))
+    with pytest.raises(ValueError, match=field):
+        LiveConfig().verify_against_manifest(str(path))

@@ -15,6 +15,7 @@ import re
 import sys
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List
 
 from backtest.entry_filter import (
@@ -324,28 +325,44 @@ def _recover_untracked_positions(
     if not untracked:
         return db_positions
 
+    from live.executor import halt_and_alert
+
+    pending_entries = state_db.get_pending_orders(
+        trade_date, "entry", "buy", include_prior_entries=True
+    )
     recovered = 0
     for ticker in sorted(untracked):
-        # Find pending entry order by ticker (date-agnostic)
-        pending_order = state_db.get_pending_entry_by_ticker(ticker)
-        if not pending_order:
+        entries = [row for row in pending_entries if row["ticker"] == ticker]
+        if not entries:
             logger.warning("Recovery skip %s: no pending entry order found in DB", ticker)
             continue
 
+        # Only the executor poll can resume an interrupted stop submission.
+        # Never allocate one broker holding to multiple outstanding buys.
+        pending_order = entries[0]
         alpaca_order_id = pending_order.get("alpaca_order_id")
-        if not alpaca_order_id:
-            logger.warning(
-                "Recovery skip %s: no alpaca_order_id on DB order %d",
+        if (
+            len(entries) != 1
+            or pending_order["status"] == "protection_pending"
+            or not alpaca_order_id
+        ):
+            halt_and_alert(
+                state_db,
                 ticker,
-                pending_order["order_id"],
+                RuntimeError("Entry requires executor poll before stop recovery"),
+                pending_order["filled_qty"] or 0,
+                pending_order["fill_price"] or 0,
+                pending_order["qty"],
             )
             continue
 
         # Check fill status on Alpaca
         try:
             order_detail = alpaca_client.get_order(alpaca_order_id)
+            if not isinstance(order_detail, dict) or not order_detail.get("status"):
+                raise ValueError("Missing entry order status")
         except Exception as e:
-            logger.warning("Recovery skip %s: get_order failed: %s", ticker, e)
+            halt_and_alert(state_db, ticker, e, 0, 0, pending_order["qty"])
             continue
 
         if order_detail.get("status") != "filled":
@@ -356,41 +373,39 @@ def _recover_untracked_positions(
             )
             continue
 
-        # Order is filled — parse fill data
+        # Some or all of this fill may have been sold before recovery.
+        filled_qty = pending_order["qty"]
+        holding = alpaca_by_ticker[ticker]
         try:
             fill_price = float(order_detail.get("filled_avg_price", 0))
-        except (TypeError, ValueError):
-            logger.warning(
-                "Recovery skip %s: invalid filled_avg_price=%s",
-                ticker,
-                order_detail.get("filled_avg_price"),
-            )
-            continue
-
-        try:
-            filled_qty = int(float(order_detail.get("filled_qty", 0)))
-        except (TypeError, ValueError):
-            filled_qty = 0
-
-        if filled_qty <= 0:
-            logger.warning(
-                "Recovery skip %s: filled_qty=%s invalid",
-                ticker,
-                order_detail.get("filled_qty"),
-            )
+            if (
+                not math.isfinite(fill_price)
+                or fill_price <= 0
+                or filled_qty <= 0
+                or order_detail.get("id", alpaca_order_id) != alpaca_order_id
+                or order_detail.get("symbol", ticker) != ticker
+                or order_detail.get("side", "buy") != "buy"
+                or Decimal(str(order_detail.get("filled_qty"))) != filled_qty
+                or sum(p["symbol"] == ticker for p in alpaca_positions) != 1
+                or holding.get("side", "long") != "long"
+                or Decimal(str(holding.get("qty"))) != filled_qty
+            ):
+                raise ValueError("Cannot match entry fill to current broker holding")
+        except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+            halt_and_alert(state_db, ticker, exc, 0, 0, filled_qty)
             continue
 
         order_trade_date = pending_order["trade_date"]
 
         state_db.update_order_status(
             pending_order["order_id"],
-            status="filled",
+            status="protection_pending",
             fill_price=fill_price,
             filled_qty=filled_qty,
             remaining_qty=0,
         )
         logger.info(
-            "Recovery: updated order %d for %s to filled @ %.2f",
+            "Recovery: protecting order %d for %s filled @ %.2f",
             pending_order["order_id"],
             ticker,
             fill_price,
@@ -518,6 +533,7 @@ def _recover_untracked_positions(
             for p in existing_positions
         ):
             logger.info("Recovery %s: position already recorded, skipping", ticker)
+            state_db.update_order_status(pending_order["order_id"], status="filled")
             recovered += 1
             continue
 
@@ -545,8 +561,6 @@ def _recover_untracked_positions(
                 "Recovery %s: UNPROTECTED — stop not confirmed. ACTIVATING KILL SWITCH",
                 ticker,
             )
-            from live.executor import halt_and_alert
-
             halt_and_alert(
                 state_db,
                 ticker,
@@ -556,6 +570,7 @@ def _recover_untracked_positions(
                 pending_order["qty"],
             )
 
+        state_db.update_order_status(pending_order["order_id"], status="filled")
         recovered += 1
         logger.info(
             "Recovery: created position for %s (%d shares @ %.2f, stop=%s)",
@@ -677,6 +692,17 @@ def _remaining_daily_entries(config: LiveConfig, daily_entry_count: int) -> int 
     if config.daily_entry_limit is None:
         return None
     return max(config.daily_entry_limit - daily_entry_count, 0)
+
+
+def _within_bounds(value: float | None, minimum: float | None, maximum: float | None) -> bool:
+    """Match the backtest's inclusive lower and exclusive upper bounds."""
+    if minimum is None and maximum is None:
+        return True
+    return (
+        value is not None
+        and (minimum is None or value >= minimum)
+        and (maximum is None or value < maximum)
+    )
 
 
 def _apply_configured_entry_quality_filter(
@@ -805,7 +831,10 @@ def _strict_parse_json(json_path: str) -> List[TradeCandidate]:
             )
 
     total_raw = len(raw_candidates)
-    candidates = parse_candidates_json(json_path)
+    try:
+        candidates = parse_candidates_json(json_path)
+    except ScreeningUnavailableError as exc:
+        raise PriceValidationError(str(exc)) from exc
 
     if len(candidates) < total_raw:
         dropped = total_raw - len(candidates)
@@ -866,6 +895,12 @@ def generate_signals(
         candidates = _filter_candidates(candidates, config.min_grade)
         logger.info("After grade filter: %d candidates", len(candidates))
 
+        candidates = [
+            c
+            for c in candidates
+            if _within_bounds(c.score, config.min_score, config.max_score)
+            and _within_bounds(c.gap_size, config.min_gap, config.max_gap)
+        ]
         candidates, quality_skipped = _apply_configured_entry_quality_filter(candidates, config)
         if quality_skipped:
             logger.info(
@@ -1170,6 +1205,10 @@ def _generate_execution_signals(
             "daily_entry_limit": config.daily_entry_limit,
             "trailing_stop": config.primary_trailing_stop,
             "trailing_period": config.primary_trailing_period,
+            "min_score": config.min_score,
+            "max_score": config.max_score,
+            "min_gap": config.min_gap,
+            "max_gap": config.max_gap,
             "entry_quality_filter": config.entry_quality_filter,
             "exclude_price_min": config.exclude_price_min,
             "exclude_price_max": config.exclude_price_max,
@@ -1344,17 +1383,7 @@ def _generate_shadow_signals(
     # 16. Add shadow entries to DB
     if not dry_run:
         for en in shadow_entries:
-            entry_price = (
-                en.get("stop_price", 0) / (1 - config.stop_loss_pct / 100)
-                if en.get("stop_price")
-                else 0
-            )
-            # Approximate entry price from position size and qty
-            if en["qty"] > 0:
-                entry_price = config.position_size / en["qty"]
-            else:
-                logger.warning("Shadow DB write skip %s: qty=0", en["ticker"])
-                continue
+            entry_price = en["report_price"]
             shares = en["qty"]
             invested = entry_price * shares
             state_db.add_shadow_position(
@@ -1406,6 +1435,10 @@ def _generate_shadow_signals(
             "daily_entry_limit": config.daily_entry_limit,
             "trailing_stop": config.shadow_trailing_stop,
             "trailing_period": config.shadow_trailing_period,
+            "min_score": config.min_score,
+            "max_score": config.max_score,
+            "min_gap": config.min_gap,
+            "max_gap": config.max_gap,
             "entry_quality_filter": config.entry_quality_filter,
             "exclude_price_min": config.exclude_price_min,
             "exclude_price_max": config.exclude_price_max,

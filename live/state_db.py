@@ -404,6 +404,21 @@ class StateDB:
             assert cursor.lastrowid is not None
             return int(cursor.lastrowid)
 
+    def bind_entry_order(self, order_id: int, alpaca_order_id: str) -> None:
+        """Keep a durable buy intent tied to exactly one broker order."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE orders SET alpaca_order_id = ?, updated_at = datetime('now')
+                WHERE order_id = ? AND intent = 'entry' AND side = 'buy'
+                  AND (alpaca_order_id IS NULL OR alpaca_order_id = ?)
+                """,
+                (alpaca_order_id, order_id, alpaca_order_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError(f"Cannot bind broker order to entry {order_id}")
+            conn.commit()
+
     def update_order_status(
         self,
         order_id: int,
@@ -515,9 +530,10 @@ class StateDB:
         intent: Optional[str] = None,
         side: Optional[str] = None,
         *,
+        include_prior_entries: bool = False,
         include_prior_exits: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Return non-terminal orders for a date, optionally including older market exits.
+        """Return non-terminal orders for a date, optionally including older entry buys and exit sells.
 
         Terminal statuses (filled, canceled, expired, rejected,
         done_for_day, suspended) are excluded.
@@ -527,6 +543,9 @@ class StateDB:
         )
         params: list = [*TERMINAL_STATUSES, trade_date]
         query += " AND (trade_date = ?"
+        if include_prior_entries:
+            query += " OR (trade_date < ? AND intent = 'entry' AND side = 'buy')"
+            params.append(trade_date)
         if include_prior_exits:
             query += " OR (trade_date < ? AND intent = 'exit' AND side = 'sell')"
             params.append(trade_date)

@@ -2150,6 +2150,114 @@ class TestJsonSchemaValidation:
 class TestRecoverUntrackedPositions:
     """Tests for _recover_untracked_positions function."""
 
+    @pytest.fixture
+    def pending_linc(self, db):
+        date = "2026-02-23"
+        return db.add_order(
+            f"{date}_LINC_entry_buy",
+            "LINC",
+            "buy",
+            "entry",
+            date,
+            10,
+            alpaca_order_id="buy",
+            planned_stop_price=45,
+        )
+
+    @pytest.mark.parametrize("second_entry", [False, True])
+    def test_defer_interrupted_or_ambiguous_protection_to_poll(
+        self, db, alert, pending_linc, second_entry
+    ):
+        if second_entry:
+            db.add_order(
+                "2026-02-24_LINC_entry_buy",
+                "LINC",
+                "buy",
+                "entry",
+                "2026-02-24",
+                10,
+                alpaca_order_id="buy2",
+                planned_stop_price=45,
+            )
+        else:
+            db.update_order_status(pending_linc, "protection_pending", fill_price=50, filled_qty=10)
+            db.add_order(
+                "2026-02-23_LINC_stop_sell",
+                "LINC",
+                "sell",
+                "stop",
+                "2026-02-23",
+                10,
+                alpaca_order_id="prior-stop",
+            )
+        before = db.get_pending_orders("2026-02-24", "entry", "buy", include_prior_entries=True)
+        client = MagicMock(spec_set=_ALPACA_SPEC_SET)
+        holdings = [{"symbol": "LINC", "qty": "10", "side": "long"}]
+        assert _recover_untracked_positions([], holdings, client, db, "2026-02-24") == []
+        assert (
+            db.get_pending_orders("2026-02-24", "entry", "buy", include_prior_entries=True)
+            == before
+        )
+        assert not db.get_open_positions()
+        client.get_order.assert_not_called()
+        client.place_order.assert_not_called()
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+
+    @pytest.mark.usefixtures("pending_linc")
+    def test_defer_when_entry_lookup_fails(self, db, alert):
+        client = MagicMock(spec_set=_ALPACA_SPEC_SET)
+        client.get_order.side_effect = TimeoutError()
+        holdings = [{"symbol": "LINC", "qty": "10", "side": "long"}]
+        assert _recover_untracked_positions([], holdings, client, db, "2026-02-24") == []
+        assert db.get_order_by_client_id("2026-02-23_LINC_entry_buy")["status"] == "pending"
+        client.place_order.assert_not_called()
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+
+    @pytest.mark.usefixtures("pending_linc")
+    @pytest.mark.parametrize(
+        ("qty", "side", "filled"),
+        [("5", "long", "10"), ("10", "short", "10"), ("10", "long", "10.5"), (None, "long", "10")],
+    )
+    def test_defer_unmatched_holding_before_stop_submission(self, db, alert, qty, side, filled):
+        cid = "2026-02-23_LINC_entry_buy"
+        client = MagicMock(spec_set=_ALPACA_SPEC_SET)
+        client.get_order.return_value = {
+            "id": "buy",
+            "status": "filled",
+            "filled_qty": filled,
+            "filled_avg_price": "50",
+        }
+        holdings = [{"symbol": "LINC", "qty": qty, "side": side}]
+        assert _recover_untracked_positions([], holdings, client, db, "2026-02-24") == []
+        assert db.get_order_by_client_id(cid)["status"] == "pending"
+        assert not db.get_open_positions()
+        client.place_order.assert_not_called()
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+
+    @pytest.mark.usefixtures("pending_linc")
+    def test_interrupted_recovery_cannot_repeat_stop_post(self, db, alert):
+        cid = "2026-02-23_LINC_entry_buy"
+        client = MagicMock(spec_set=_ALPACA_SPEC_SET)
+        client.get_order.return_value = {
+            "id": "buy",
+            "status": "filled",
+            "filled_qty": "10",
+            "filled_avg_price": "50",
+        }
+        client.get_order_by_client_id.return_value = None
+        client.place_order.side_effect = KeyboardInterrupt
+        holdings = [{"symbol": "LINC", "qty": "10", "side": "long"}]
+        with pytest.raises(KeyboardInterrupt):
+            _recover_untracked_positions([], holdings, client, db, "2026-02-24")
+        assert _recover_untracked_positions([], holdings, client, db, "2026-02-25") == []
+        assert db.get_order_by_client_id(cid)["status"] == "protection_pending"
+        client.place_order.assert_called_once()
+        assert db.is_kill_switch_on()
+        alert.assert_called_once()
+
     def test_recover_filled_order_from_previous_day(self, db):
         """Recover a position from a previous day's pending order (date-agnostic)."""
         # Pending order from 2026-02-23 (previous day)
@@ -3066,3 +3174,33 @@ class TestConfigureLogging:
         _configure_logging(verbose=False)
         assert not logging.getLogger("live.signal_generator").isEnabledFor(logging.DEBUG)
         assert logging.getLogger("live.signal_generator").isEnabledFor(logging.INFO)
+
+
+def test_shadow_uses_report_price_and_manifest_ranges(tmp_path, db, price_fetcher):
+    config = LiveConfig(min_score=85, max_score=95, min_gap=2, max_gap=6, daily_entry_limit=10)
+    report = _write_fake_report(
+        str(tmp_path),
+        candidates=[
+            ("DELL", 85, "A", 423.01, 2),
+            ("LOW", 84, "A", 100, 4),
+            ("HIGH", 95, "A", 100, 4),
+            ("SMALL", 90, "A", 100, 1),
+            ("BIG", 90, "A", 100, 6),
+        ],
+    )
+    signals = generate_signals(
+        config, db, None, price_fetcher, report, str(tmp_path / "signals"), "2026-02-17", "bounds"
+    )
+    for role in ("execution", "shadow"):
+        assert [en["ticker"] for en in signals[role]["entries"]] == ["DELL"]
+    (position,) = db.get_shadow_positions(config.shadow_strategy_id)
+    assert position["entry_price"] == 423.01
+    assert position["shares"] == 23
+    assert position["invested"] == pytest.approx(423.01 * 23)
+
+
+@pytest.mark.parametrize("bad_date", [20260219, None, "2026-02-30", "2026-02-18", "2026-2-19"])
+def test_reject_invalid_or_wrong_date_before_vix(tmp_path, bad_date):
+    path = _write_json_file(str(tmp_path), {"report_date": bad_date, "candidates": []})
+    with pytest.raises(PriceValidationError, match="report_date"):
+        _strict_parse_json(path)

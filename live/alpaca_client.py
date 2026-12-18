@@ -88,10 +88,8 @@ class AlpacaClient:
         time_in_force: str = "day",
         client_order_id: Optional[str] = None,
         stop_price: Optional[float] = None,
-        order_class: Optional[str] = None,
-        stop_loss: Optional[Dict[str, Any]] = None,
     ) -> dict:
-        """Place an order. Supports market, stop, and bracket orders."""
+        """Place an order. Supports market and stop orders."""
         payload: Dict[str, Any] = {
             "symbol": symbol,
             "qty": str(qty),
@@ -103,39 +101,11 @@ class AlpacaClient:
             payload["client_order_id"] = client_order_id
         if stop_price is not None:
             payload["stop_price"] = str(stop_price)
-        if order_class:
-            payload["order_class"] = order_class
-        if stop_loss:
-            payload["stop_loss"] = stop_loss
         return cast(dict, self._request("POST", "/v2/orders", json=payload))
-
-    def place_bracket_order(
-        self,
-        symbol: str,
-        qty: int,
-        side: str,
-        time_in_force: str,
-        stop_price: float,
-        client_order_id: Optional[str] = None,
-    ) -> dict:
-        """Place a bracket order (OTO: buy + stop loss).
-
-        Raises on failure so caller can fall back to separate orders.
-        """
-        return self.place_order(
-            symbol=symbol,
-            qty=qty,
-            side=side,
-            type="market",
-            time_in_force=time_in_force,
-            client_order_id=client_order_id,
-            order_class="bracket",
-            stop_loss={"stop_price": str(stop_price)},
-        )
 
     def get_order(self, order_id: str) -> dict:
         """Get order by Alpaca order ID."""
-        return cast(dict, self._request("GET", f"/v2/orders/{order_id}"))
+        return cast(dict, self._request("GET", f"/v2/orders/{order_id}", params={"nested": "true"}))
 
     def list_orders(
         self,
