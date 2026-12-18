@@ -250,3 +250,44 @@ def test_url_is_live_treats_protocol_errors_as_not_live(monkeypatch, exc):
 
     monkeypatch.setattr(pr.urllib.request, "urlopen", boom)
     assert pr.url_is_live("https://example.invalid/x.html") is False
+
+
+def test_pages_rejects_previous_revision(monkeypatch):
+    from unittest.mock import MagicMock
+
+    response = MagicMock(status=200)
+    response.__enter__.return_value = response
+    response.read.side_effect = [b"old", b"new"]
+    monkeypatch.setattr(pr.urllib.request, "urlopen", lambda *a, **kw: response)
+    assert not pr.url_is_live("https://example.invalid/a", b"new")
+    assert pr.url_is_live("https://example.invalid/a", b"new")
+
+
+def test_shared_lock_and_retry_failed_push(tmp_path, monkeypatch):
+    import fcntl
+
+    repo = tmp_path / "local"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    pr.run_git("init")
+    pr.run_git("config", "user.name", "Fixture")
+    pr.run_git("config", "user.email", "fixture@example.invalid")
+    pr.run_git("config", "core.hooksPath", str(tmp_path / "no-hooks"))
+    pr.run_git("commit", "--allow-empty", "-m", "seed")
+    with (
+        pr.publish_lock(),
+        (repo / ".git/publish-reports.lock").open("a") as lock,
+        pytest.raises(BlockingIOError),
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    remote = tmp_path / "remote.git"
+    pr.run_git("remote", "add", "origin", str(remote))
+    report = repo / "a.html"
+    report.write_text("new")
+    records = [{"full_path": report, "path": report.name}]
+    with pytest.raises(RuntimeError, match="push"):
+        pr.push_to_ghpages(repo, "index", records)
+    pr.run_git("init", "--bare", str(remote))
+    assert pr.push_to_ghpages(repo, "index", records) == ["a.html"]
+    assert pr.run_git("show", "gh-pages:a.html", cwd=remote) == "new"
+    assert pr.push_to_ghpages(repo, "index", records) == []

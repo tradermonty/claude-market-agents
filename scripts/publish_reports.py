@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import html
 import http.client
 import os
@@ -390,12 +391,14 @@ def resolve_site_url() -> str | None:
         return None
 
 
-def url_is_live(url: str) -> bool:
-    """True when the URL responds 200 to a HEAD request."""
-    req = urllib.request.Request(url, method="HEAD")
+def url_is_live(url: str, expected: bytes | None = None) -> bool:
+    """A cached 200 with yesterday's body does not establish publication."""
+    req = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT) as resp:
-            return resp.status == 200
+            return resp.status == 200 and (
+                expected is None or resp.read(len(expected) + 1) == expected
+            )
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
         return False
 
@@ -423,6 +426,7 @@ def verify_reports_live(
     site_url: str,
     filenames: list[str],
     *,
+    expected: dict[str, bytes] | None = None,
     timeout: float = DEFAULT_VERIFY_TIMEOUT,
     interval: float = DEFAULT_VERIFY_INTERVAL,
     checker: Callable[[str], bool] = url_is_live,
@@ -441,11 +445,16 @@ def verify_reports_live(
     for name in filenames:
         url = f"{site_url}{name}?cb={cache_buster}"
         remaining = max(0.0, deadline - clock())
+        check = checker
+        if expected is not None:
+            from functools import partial
+
+            check = partial(url_is_live, expected=expected[name])
         live = wait_until_live(
             url,
             timeout=remaining,
             interval=interval,
-            checker=checker,
+            checker=check,
             sleeper=sleeper,
             clock=clock,
         )
@@ -527,24 +536,36 @@ def push_to_ghpages(
 
         # Check if there are changes to commit
         status = run_git("status", "--porcelain", cwd=worktree_path)
-        if not status:
-            print("No changes to commit – gh-pages is up to date.")
-            return []
-        changed_reports = parse_changed_reports(status)
-
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        run_git(
-            "commit",
-            "-m",
-            f"Update reports – {now}",
-            cwd=worktree_path,
-            env={"PRE_COMMIT_ALLOW_NO_CONFIG": "1"},
-        )
+        if status:
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            run_git(
+                "commit",
+                "-m",
+                f"Update reports – {now}",
+                cwd=worktree_path,
+                env={"PRE_COMMIT_ALLOW_NO_CONFIG": "1"},
+            )
 
         if no_push:
             print("Committed to local gh-pages (--no-push). Skipping push.")
             return []
 
+        # Include commits left behind by a previous failed push, even if
+        # this run has no new worktree changes.
+        if remote_branches.strip():
+            paths = run_git(
+                "diff",
+                "--name-only",
+                "--diff-filter=AMR",
+                "origin/gh-pages",
+                "HEAD",
+                cwd=worktree_path,
+            ).splitlines()
+        else:
+            paths = run_git("ls-files", cwd=worktree_path).splitlines()
+        changed_reports = [
+            name for name in paths if name.endswith(".html") and name != "index.html"
+        ]
         run_git("push", "origin", "gh-pages", cwd=worktree_path)
         print("Pushed to origin/gh-pages.")
         return changed_reports
@@ -605,6 +626,24 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if args.dry_run:
+        _publish(args)
+        return
+    # All linked checkouts share the gh-pages ref. Lock before scanning so
+    # a queued invocation cannot republish an older snapshot.
+    with publish_lock():
+        _publish(args)
+
+
+@contextlib.contextmanager
+def publish_lock():
+    common = Path(run_git("rev-parse", "--git-common-dir"))
+    with (common / "publish-reports.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _publish(args: argparse.Namespace) -> None:
     reports_dir = args.reports_dir.resolve()
     if not reports_dir.is_dir():
         print(f"Error: reports directory not found: {reports_dir}", file=sys.stderr)
@@ -646,6 +685,9 @@ def main() -> None:
     missing = verify_reports_live(
         site_url,
         changed,
+        expected={
+            name: subprocess.check_output(["git", "show", f"gh-pages:{name}"]) for name in changed
+        },
         timeout=args.verify_timeout,
         interval=args.verify_interval,
     )
